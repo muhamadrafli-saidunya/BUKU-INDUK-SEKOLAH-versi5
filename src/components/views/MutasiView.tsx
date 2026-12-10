@@ -25,11 +25,14 @@ import {
   Calendar, 
   MapPin, 
   ArrowRight,
-  BookOpen
+  BookOpen,
+  ArrowUpDown,
+  ArrowUp,
+  ArrowDown
 } from 'lucide-react';
 import { useSchool } from '../../context/SchoolContext';
 import { Student, Gender } from '../../types';
-import { formatIndonesianDate, cn, isInAcademicYear, getAcademicYearFromDate } from '../../lib/utils';
+import { formatIndonesianDate, cn, isInAcademicYear, getAcademicYearFromDate, getFlexibleDateTimestamp } from '../../lib/utils';
 import { KopSuratHeader } from '../layout/KopSuratHeader';
 import { SuratPindahDocument } from '../common/SuratPindahDocument';
 import { downloadMutasiExcelTemplate, exportMutasiToExcel, exportMutasiMasukToExcel } from '../../utils/excelHelper';
@@ -77,6 +80,96 @@ export const MutasiView: React.FC<MutasiViewProps> = ({
   const activeTP = schoolProfile.tahunPelajaranAktif || '2026/2027';
   const [selectedTahunPelajaran, setSelectedTahunPelajaran] = useState<string>(activeTP);
   const [selectedTingkatMasuk, setSelectedTingkatMasuk] = useState<string>('ALL');
+  const [sortMasukOrder, setSortMasukOrder] = useState<'none' | 'asc' | 'desc'>('none');
+  const [sortKeluarBy, setSortKeluarBy] = useState<'tgl_keluar' | 'tgl_masuk'>('tgl_keluar');
+  const [sortKeluarOrder, setSortKeluarOrder] = useState<'asc' | 'desc'>('asc');
+
+  const handleToggleSortMasuk = () => {
+    setSortMasukOrder(prev => (prev === 'none' ? 'asc' : prev === 'asc' ? 'desc' : 'none'));
+  };
+
+  const handleToggleSortKeluarDate = () => {
+    if (sortKeluarBy !== 'tgl_keluar') {
+      setSortKeluarBy('tgl_keluar');
+      setSortKeluarOrder('asc');
+    } else {
+      setSortKeluarOrder(prev => (prev === 'asc' ? 'desc' : 'asc'));
+    }
+  };
+
+  const handleToggleSortKeluarMasuk = () => {
+    if (sortKeluarBy !== 'tgl_masuk') {
+      setSortKeluarBy('tgl_masuk');
+      setSortKeluarOrder('asc');
+    } else if (sortKeluarOrder === 'asc') {
+      setSortKeluarOrder('desc');
+    } else {
+      // Kembali ke urutan rapi default berdasarkan tanggal, bulan, tahun mutasi keluar
+      setSortKeluarBy('tgl_keluar');
+      setSortKeluarOrder('asc');
+    }
+  };
+
+  const getTanggalMasukTimestamp = (s: Student): number => {
+    const fromDiterima = getFlexibleDateTimestamp(s.tanggalDiterima);
+    if (fromDiterima > 0) return fromDiterima;
+    if (s.tahunMasuk && /^\d{4}/.test(s.tahunMasuk.trim())) {
+      const yearMatch = s.tahunMasuk.trim().match(/^(\d{4})/);
+      if (yearMatch) {
+        return getFlexibleDateTimestamp(`${yearMatch[1]}-07-01`);
+      }
+    }
+    return getFlexibleDateTimestamp(s.createdAt);
+  };
+
+  const getTanggalKeluarTimestamp = (s: Student): number => {
+    const candidates = [
+      s.mutasi?.tglMeninggalkan,
+      s.mutasi?.dikeluarkanTanggal,
+      s.updatedAt,
+    ];
+    for (const candidate of candidates) {
+      const ts = getFlexibleDateTimestamp(candidate);
+      if (ts > 0) return ts;
+    }
+    if (s.mutasi?.tahunAjaran) {
+      const yearMatch = s.mutasi.tahunAjaran.match(/^(\d{4})/);
+      if (yearMatch) {
+        return getFlexibleDateTimestamp(`${yearMatch[1]}-07-01`);
+      }
+    }
+    return 0;
+  };
+
+  const compareByTanggalMasuk = (a: Student, b: Student, order: 'asc' | 'desc'): number => {
+    const timeA = getTanggalMasukTimestamp(a);
+    const timeB = getTanggalMasukTimestamp(b);
+    if (timeA === 0 && timeB === 0) {
+      return (a.namaLengkap || '').localeCompare(b.namaLengkap || '');
+    }
+    if (timeA === 0) return 1;
+    if (timeB === 0) return -1;
+    if (timeA !== timeB) {
+      return order === 'asc' ? timeA - timeB : timeB - timeA;
+    }
+    return (a.namaLengkap || '').localeCompare(b.namaLengkap || '');
+  };
+
+  const compareByTanggalKeluar = (a: Student, b: Student, order: 'asc' | 'desc'): number => {
+    const timeA = getTanggalKeluarTimestamp(a);
+    const timeB = getTanggalKeluarTimestamp(b);
+    if (timeA === 0 && timeB === 0) {
+      return (a.namaLengkap || '').localeCompare(b.namaLengkap || '');
+    }
+    if (timeA === 0) return 1;
+    if (timeB === 0) return -1;
+    if (timeA !== timeB) {
+      return order === 'asc' ? timeA - timeB : timeB - timeA;
+    }
+    const suratCompare = (a.mutasi?.noSuratPindah || '').localeCompare(b.mutasi?.noSuratPindah || '', undefined, { numeric: true });
+    if (suratCompare !== 0) return suratCompare;
+    return (a.namaLengkap || '').localeCompare(b.namaLengkap || '');
+  };
 
   // ==========================================
   // DATA MUTASI KELUAR (Sheet TINGGALKAN)
@@ -105,16 +198,21 @@ export const MutasiView: React.FC<MutasiViewProps> = ({
 
   const filteredMutated = useMemo(() => {
     const term = (searchTerm || '').toLowerCase().trim();
-    return mutatedStudents.filter(s => {
+    const list = mutatedStudents.filter(s => {
       if (!term) return true;
       const nameMatch = (s.namaLengkap || '').toLowerCase().includes(term);
       const noIndukMatch = (s.noInduk || '').toLowerCase().includes(term);
       const nisnMatch = (s.nisn || '').toLowerCase().includes(term);
       const targetMatch = (s.mutasi?.sekolahTujuan || '').toLowerCase().includes(term);
-      const reasonMatch = (s.mutasi?.alasan || '').toLowerCase().includes(term);
+      const reasonMatch = (s.mutasi?.alasanPindah || '').toLowerCase().includes(term);
       return nameMatch || noIndukMatch || nisnMatch || targetMatch || reasonMatch;
     });
-  }, [mutatedStudents, searchTerm]);
+    return [...list].sort((a, b) =>
+      sortKeluarBy === 'tgl_masuk'
+        ? compareByTanggalMasuk(a, b, sortKeluarOrder)
+        : compareByTanggalKeluar(a, b, sortKeluarOrder)
+    );
+  }, [mutatedStudents, searchTerm, sortKeluarBy, sortKeluarOrder]);
 
   // ==========================================
   // DATA MUTASI SISWA MASUK (Siswa Pindahan)
@@ -137,7 +235,7 @@ export const MutasiView: React.FC<MutasiViewProps> = ({
 
   const filteredMutasiMasuk = useMemo(() => {
     const term = (searchTerm || '').toLowerCase().trim();
-    return mutasiMasukByTP.filter(s => {
+    const list = mutasiMasukByTP.filter(s => {
       // Filter tingkat kelas diterima
       if (selectedTingkatMasuk !== 'ALL') {
         const rawClass = (s.diterimaDiKelas || '').toLowerCase();
@@ -156,7 +254,11 @@ export const MutasiView: React.FC<MutasiViewProps> = ({
       const skpMatch = (s.noIjazahTK || '').toLowerCase().includes(term);
       return nameMatch || noIndukMatch || nisnMatch || sekolahAsalMatch || kelasDiterimaMatch || kelasSekarangMatch || skpMatch;
     });
-  }, [mutasiMasukByTP, searchTerm, selectedTingkatMasuk]);
+    if (sortMasukOrder !== 'none') {
+      return [...list].sort((a, b) => compareByTanggalMasuk(a, b, sortMasukOrder));
+    }
+    return list;
+  }, [mutasiMasukByTP, searchTerm, selectedTingkatMasuk, sortMasukOrder]);
 
   // Statistik Mutasi Masuk
   const totalLakiMasuk = filteredMutasiMasuk.filter(s => s.jenisKelamin === 'L').length;
@@ -485,6 +587,34 @@ export const MutasiView: React.FC<MutasiViewProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {/* Tombol Urut Berdasarkan Tanggal Masuk */}
+              <button
+                type="button"
+                onClick={handleToggleSortMasuk}
+                className={cn(
+                  "flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold shadow-xs transition-all cursor-pointer",
+                  sortMasukOrder !== 'none'
+                    ? "bg-blue-50 dark:bg-blue-950/60 border-blue-400 dark:border-blue-600 text-[#003399] dark:text-blue-300"
+                    : "bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200"
+                )}
+                title="Urutkan daftar berdasarkan tanggal masuk siswa (Klik berulang: Terlama → Terbaru → Default)"
+              >
+                {sortMasukOrder === 'asc' ? (
+                  <ArrowUp className="w-4 h-4 text-[#003399] dark:text-blue-400" />
+                ) : sortMasukOrder === 'desc' ? (
+                  <ArrowDown className="w-4 h-4 text-[#003399] dark:text-blue-400" />
+                ) : (
+                  <ArrowUpDown className="w-4 h-4 text-slate-500 dark:text-slate-400" />
+                )}
+                <span>
+                  {sortMasukOrder === 'asc'
+                    ? 'Urut Tgl Masuk: Terlama'
+                    : sortMasukOrder === 'desc'
+                    ? 'Urut Tgl Masuk: Terbaru'
+                    : 'Urut Tanggal Masuk'}
+                </span>
+              </button>
+
               {/* Daftarkan Siswa Mutasi Masuk */}
               {canManageMutation && (
                 <button
@@ -664,7 +794,22 @@ export const MutasiView: React.FC<MutasiViewProps> = ({
                     <th className="p-3">Kelas Sekarang</th>
                     <th className="p-3">Sekolah Asal Pindahan</th>
                     <th className="p-3">No. Surat Pindah / SKP</th>
-                    <th className="p-3">Tgl Diterima</th>
+                    <th
+                      onClick={handleToggleSortMasuk}
+                      className="p-3 cursor-pointer hover:bg-[#003399] transition-colors select-none"
+                      title="Klik untuk mengurutkan berdasarkan tanggal masuk / diterima"
+                    >
+                      <div className="inline-flex items-center gap-1">
+                        <span>Tgl Diterima</span>
+                        {sortMasukOrder === 'asc' ? (
+                          <ArrowUp className="w-3.5 h-3.5 text-amber-300" />
+                        ) : sortMasukOrder === 'desc' ? (
+                          <ArrowDown className="w-3.5 h-3.5 text-amber-300" />
+                        ) : (
+                          <ArrowUpDown className="w-3.5 h-3.5 text-white/70" />
+                        )}
+                      </div>
+                    </th>
                     <th className="p-3 text-right">Aksi</th>
                   </tr>
                 </thead>
@@ -813,6 +958,56 @@ export const MutasiView: React.FC<MutasiViewProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {/* Tombol Urut Berdasarkan Tanggal, Bulan, Tahun Mutasi Keluar */}
+              <button
+                type="button"
+                onClick={handleToggleSortKeluarDate}
+                className={cn(
+                  "flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold shadow-xs transition-all cursor-pointer",
+                  sortKeluarBy === 'tgl_keluar'
+                    ? "bg-orange-50 dark:bg-orange-950/60 border-orange-400 dark:border-orange-600 text-orange-700 dark:text-orange-300"
+                    : "bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200"
+                )}
+                title="Urutkan daftar mutasi keluar berdasarkan Tanggal, Bulan, dan Tahun Keluar"
+              >
+                {sortKeluarBy === 'tgl_keluar' && sortKeluarOrder === 'desc' ? (
+                  <ArrowDown className="w-4 h-4 text-orange-600 dark:text-orange-400" />
+                ) : (
+                  <ArrowUp className="w-4 h-4 text-orange-600 dark:text-orange-400" />
+                )}
+                <span>
+                  {sortKeluarBy === 'tgl_keluar'
+                    ? (sortKeluarOrder === 'asc' ? 'Tgl Keluar: Terlama → Terbaru' : 'Tgl Keluar: Terbaru → Terlama')
+                    : 'Urut Tgl Keluar'}
+                </span>
+              </button>
+
+              {/* Tombol Urut Berdasarkan Tanggal Masuk */}
+              <button
+                type="button"
+                onClick={handleToggleSortKeluarMasuk}
+                className={cn(
+                  "flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold shadow-xs transition-all cursor-pointer",
+                  sortKeluarBy === 'tgl_masuk'
+                    ? "bg-blue-50 dark:bg-blue-950/60 border-blue-400 dark:border-blue-600 text-[#003399] dark:text-blue-300"
+                    : "bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200"
+                )}
+                title="Urutkan daftar berdasarkan tanggal masuk siswa (Klik berulang: Terlama → Terbaru → Kembali ke Urut Tgl Keluar)"
+              >
+                {sortKeluarBy === 'tgl_masuk' && sortKeluarOrder === 'asc' ? (
+                  <ArrowUp className="w-4 h-4 text-[#003399] dark:text-blue-400" />
+                ) : sortKeluarBy === 'tgl_masuk' && sortKeluarOrder === 'desc' ? (
+                  <ArrowDown className="w-4 h-4 text-[#003399] dark:text-blue-400" />
+                ) : (
+                  <ArrowUpDown className="w-4 h-4 text-slate-500 dark:text-slate-400" />
+                )}
+                <span>
+                  {sortKeluarBy === 'tgl_masuk'
+                    ? (sortKeluarOrder === 'asc' ? 'Urut Tgl Masuk: Terlama' : 'Urut Tgl Masuk: Terbaru')
+                    : 'Urut Tanggal Masuk'}
+                </span>
+              </button>
+
               {/* Unduh Template Excel */}
               <button
                 type="button"
@@ -841,7 +1036,7 @@ export const MutasiView: React.FC<MutasiViewProps> = ({
               {/* Ekspor Excel */}
               <button
                 type="button"
-                onClick={() => exportMutasiToExcel(mutatedStudents, schoolProfile)}
+                onClick={() => exportMutasiToExcel(filteredMutated, schoolProfile)}
                 className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold shadow-xs transition-colors cursor-pointer"
                 title="Ekspor Seluruh Data Siswa Mutasi ke Format Excel"
               >
@@ -958,7 +1153,24 @@ export const MutasiView: React.FC<MutasiViewProps> = ({
                     <th className="p-3">No</th>
                     <th className="p-3">NIS / NISN</th>
                     <th className="p-3">Nama Siswa</th>
-                    <th className="p-3">Tgl Meninggalkan</th>
+                    <th
+                      onClick={handleToggleSortKeluarDate}
+                      className="p-3 cursor-pointer hover:bg-[#003399] transition-colors select-none"
+                      title="Klik untuk mengurutkan berdasarkan tanggal, bulan, dan tahun meninggalkan sekolah"
+                    >
+                      <div className="inline-flex items-center gap-1">
+                        <span>Tgl Meninggalkan</span>
+                        {sortKeluarBy === 'tgl_keluar' ? (
+                          sortKeluarOrder === 'asc' ? (
+                            <ArrowUp className="w-3.5 h-3.5 text-amber-300" />
+                          ) : (
+                            <ArrowDown className="w-3.5 h-3.5 text-amber-300" />
+                          )
+                        ) : (
+                          <ArrowUpDown className="w-3.5 h-3.5 text-white/70" />
+                        )}
+                      </div>
+                    </th>
                     <th className="p-3">Dari Kelas</th>
                     <th className="p-3">Sekolah Tujuan</th>
                     <th className="p-3">Alasan Pindah</th>
@@ -1016,9 +1228,14 @@ export const MutasiView: React.FC<MutasiViewProps> = ({
                             {student.namaLengkap}
                           </div>
                           <div className="text-[10px] text-slate-400">{student.tempatLahir}, {formatIndonesianDate(student.tanggalLahir)}</div>
+                          <div className="text-[10px] text-blue-600/80 dark:text-blue-400/80 font-medium">
+                            Tgl Masuk: {student.tanggalDiterima ? formatIndonesianDate(student.tanggalDiterima) : (student.tahunMasuk || '-')}
+                          </div>
                         </td>
                         <td className="p-3 font-semibold text-slate-800 dark:text-slate-200">
-                          {student.mutasi ? formatIndonesianDate(student.mutasi.tglMeninggalkan) : '-'}
+                          {student.mutasi
+                            ? formatIndonesianDate(student.mutasi.tglMeninggalkan || student.mutasi.dikeluarkanTanggal || student.updatedAt)
+                            : '-'}
                         </td>
                         <td className="p-3 font-bold text-slate-700 dark:text-slate-300">
                           {student.mutasi?.dariKelas || student.kelasSekarang}
@@ -1647,7 +1864,7 @@ export const MutasiView: React.FC<MutasiViewProps> = ({
                     <td className="border border-slate-950 px-2 py-1 font-bold uppercase">{s.namaLengkap}</td>
                     <td className="border border-slate-950 px-2 py-1 text-center">{s.jenisKelamin}</td>
                     <td className="border border-slate-950 px-2 py-1 text-center">{s.mutasi?.dariKelas || s.kelasSekarang}</td>
-                    <td className="border border-slate-950 px-2 py-1 text-center">{formatIndonesianDate(s.mutasi?.tglMeninggalkan || s.tanggalPembaruan)}</td>
+                    <td className="border border-slate-950 px-2 py-1 text-center">{formatIndonesianDate(s.mutasi?.tglMeninggalkan || s.mutasi?.dikeluarkanTanggal || s.updatedAt)}</td>
                     <td className="border border-slate-950 px-2 py-1 font-mono text-[9px]">{s.mutasi?.noSuratPindah || '-'}</td>
                     <td className="border border-slate-950 px-2 py-1 font-semibold">{s.mutasi?.sekolahTujuan || '-'}</td>
                     <td className="border border-slate-950 px-2 py-1">{s.mutasi?.alasanPindah || '-'}</td>

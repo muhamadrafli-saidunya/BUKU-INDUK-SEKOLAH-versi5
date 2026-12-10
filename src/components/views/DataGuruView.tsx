@@ -48,7 +48,7 @@ import { KopSuratHeader } from '../layout/KopSuratHeader';
 import { CameraCaptureModal } from '../modals/CameraCaptureModal';
 import { ImportTeacherExcelModal } from '../modals/ImportTeacherExcelModal';
 import { compressPasfotoFile } from '../../utils/imageCompressor';
-import { saveTeacherPhotoToIdb } from '../../utils/storageHelper';
+import { saveTeacherPhotoToIdb, getTeacherPhotoFromIdb } from '../../utils/storageHelper';
 import { 
   downloadTeacherTemplateExcel, 
   exportTeachersToExcel, 
@@ -319,6 +319,7 @@ export const DataGuruView: React.FC<DataGuruViewProps> = ({
   const [photoError, setPhotoError] = useState<string | null>(null);
   const [isCameraModalOpen, setIsCameraModalOpen] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  const [isPhotoExplicitlyRemoved, setIsPhotoExplicitlyRemoved] = useState(false);
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
@@ -337,6 +338,7 @@ export const DataGuruView: React.FC<DataGuruViewProps> = ({
     try {
       // Compress to optimal passport photo 3x4 (400x533, ~25KB), high clarity and persists reliably
       const res = await compressPasfotoFile(file, 400, 533, 0.82);
+      setIsPhotoExplicitlyRemoved(false);
       setFormData(prev => ({
         ...prev,
         fotoUrl: res.dataUrl
@@ -357,6 +359,7 @@ export const DataGuruView: React.FC<DataGuruViewProps> = ({
   };
 
   const handleRemovePhoto = () => {
+    setIsPhotoExplicitlyRemoved(true);
     setFormData(prev => ({
       ...prev,
       fotoUrl: ''
@@ -378,6 +381,7 @@ export const DataGuruView: React.FC<DataGuruViewProps> = ({
     setEditingTeacher(null);
     setPhotoError(null);
     setShowPassword(false);
+    setIsPhotoExplicitlyRemoved(false);
     setFormData({
       nama: '',
       gelarDepan: '',
@@ -444,6 +448,7 @@ export const DataGuruView: React.FC<DataGuruViewProps> = ({
     setEditingTeacher(user);
     setPhotoError(null);
     setShowPassword(false);
+    setIsPhotoExplicitlyRemoved(false);
     const cat = inferCategory(user);
     
     // Attempt to extract tingkat kelas if wali kelas
@@ -514,6 +519,15 @@ export const DataGuruView: React.FC<DataGuruViewProps> = ({
       keteranganKeaktifan: user.keteranganKeaktifan || '',
       avatarColor: user.avatarColor || 'bg-blue-600',
     });
+    if (!user.fotoUrl && user.id) {
+      getTeacherPhotoFromIdb(user.id)
+        .then(lockedPhoto => {
+          if (lockedPhoto) {
+            setFormData(prev => (prev.fotoUrl ? prev : { ...prev, fotoUrl: lockedPhoto }));
+          }
+        })
+        .catch(() => {});
+    }
     setIsModalOpen(true);
   };
 
@@ -615,7 +629,9 @@ export const DataGuruView: React.FC<DataGuruViewProps> = ({
       tmtPengangkatan: formData.tmtPengangkatan || undefined,
       tmtTugas: formData.tmtTugas || undefined,
       tugasTambahan: formData.tugasTambahan.trim() || undefined,
-      fotoUrl: formData.fotoUrl || undefined,
+      fotoUrl: formData.fotoUrl
+        ? formData.fotoUrl
+        : (isPhotoExplicitlyRemoved ? '' : (editingTeacher?.fotoUrl || undefined)),
       username: formData.username.trim() || undefined,
       password: formData.password.trim() || undefined,
       email: cleanEmail,
@@ -3627,6 +3643,7 @@ export const DataGuruView: React.FC<DataGuruViewProps> = ({
           isOpen={isCameraModalOpen}
           onClose={() => setIsCameraModalOpen(false)}
           onCapture={(photoDataUrl) => {
+            setIsPhotoExplicitlyRemoved(false);
             setFormData(prev => ({ ...prev, fotoUrl: photoDataUrl }));
             if (editingTeacher && editingTeacher.id) {
               saveTeacherPhotoToIdb(editingTeacher.id, photoDataUrl).catch(() => {});

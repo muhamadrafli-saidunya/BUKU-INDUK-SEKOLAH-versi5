@@ -17,6 +17,7 @@ import {
 } from '../../utils/logoHelper';
 import { EditLogoModal } from '../modals/EditLogoModal';
 import { CameraCaptureModal } from '../modals/CameraCaptureModal';
+import { compressPasfotoFile } from '../../utils/imageCompressor';
 
 interface KartuPelajarViewProps {
   selectedStudentId?: string;
@@ -120,22 +121,25 @@ export const KartuPelajarView: React.FC<KartuPelajarViewProps> = ({
     window.print();
   };
 
-  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>, targetStudentId: string) => {
+  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>, targetStudentId: string) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const dataUrl = event.target?.result as string;
-      const targetStudent = students.find(s => s.id === targetStudentId);
-      if (targetStudent) {
-        updateStudent({
-          ...targetStudent,
-          fotoUrl: dataUrl
-        });
-      }
-    };
-    reader.readAsDataURL(file);
+    try {
+      const compressed = await compressPasfotoFile(file, 400, 533, 0.82);
+      updateStudent(targetStudentId, { fotoUrl: compressed.dataUrl });
+    } catch {
+      const reader = new FileReader();
+      reader.onload = (event) => {
+        const dataUrl = event.target?.result as string;
+        if (dataUrl) {
+          updateStudent(targetStudentId, { fotoUrl: dataUrl });
+        }
+      };
+      reader.readAsDataURL(file);
+    } finally {
+      e.target.value = '';
+    }
   };
 
   // Theme styling definitions
@@ -694,10 +698,7 @@ export const KartuPelajarView: React.FC<KartuPelajarViewProps> = ({
           isOpen={Boolean(cameraStudent)}
           onClose={() => setCameraStudent(null)}
           onCapture={(photoDataUrl) => {
-            updateStudent({
-              ...cameraStudent,
-              fotoUrl: photoDataUrl
-            });
+            updateStudent(cameraStudent.id, { fotoUrl: photoDataUrl });
             setCameraStudent(null);
           }}
           title="Ambil Pasfoto Kartu Pelajar"

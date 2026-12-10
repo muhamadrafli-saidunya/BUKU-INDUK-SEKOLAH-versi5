@@ -32,7 +32,7 @@ import {
   BadgeCheck
 } from 'lucide-react';
 import { Student, Gender, Religion, StudentStatus, ParentInfo, GuardianInfo, HealthRecord, JenisBantuan } from '../../types';
-import { cn } from '../../lib/utils';
+import { cn, calculateAgeDetails } from '../../lib/utils';
 import { useSchool } from '../../context/SchoolContext';
 import { ManageClassesModal, defaultClassList } from './ManageClassesModal';
 import { CameraCaptureModal } from './CameraCaptureModal';
@@ -132,6 +132,9 @@ const getInitialStudentData = (
       ayah: {
         nama: studentToEdit.ayah?.nama || '',
         nik: studentToEdit.ayah?.nik || '',
+        tahunLahir: studentToEdit.ayah?.tahunLahir
+          ? String(studentToEdit.ayah.tahunLahir)
+          : (studentToEdit.ayah?.tanggalLahir ? studentToEdit.ayah.tanggalLahir.slice(0, 4) : ''),
         tempatLahir: studentToEdit.ayah?.tempatLahir || '',
         tanggalLahir: studentToEdit.ayah?.tanggalLahir || '',
         agama: studentToEdit.ayah?.agama || 'Islam',
@@ -148,6 +151,9 @@ const getInitialStudentData = (
       ibu: {
         nama: studentToEdit.ibu?.nama || '',
         nik: studentToEdit.ibu?.nik || '',
+        tahunLahir: studentToEdit.ibu?.tahunLahir
+          ? String(studentToEdit.ibu.tahunLahir)
+          : (studentToEdit.ibu?.tanggalLahir ? studentToEdit.ibu.tanggalLahir.slice(0, 4) : ''),
         tempatLahir: studentToEdit.ibu?.tempatLahir || '',
         tanggalLahir: studentToEdit.ibu?.tanggalLahir || '',
         agama: studentToEdit.ibu?.agama || 'Islam',
@@ -164,6 +170,7 @@ const getInitialStudentData = (
       wali: {
         nama: studentToEdit.wali?.nama || '',
         nik: studentToEdit.wali?.nik || '',
+        tahunLahir: studentToEdit.wali?.tahunLahir ? String(studentToEdit.wali.tahunLahir) : '',
         hubungan: studentToEdit.wali?.hubungan || '',
         pendidikan: studentToEdit.wali?.pendidikan || '',
         pekerjaan: studentToEdit.wali?.pekerjaan || '',
@@ -240,6 +247,7 @@ const getInitialStudentData = (
     ayah: {
       nama: '',
       nik: '1409050000000001',
+      tahunLahir: '',
       tempatLahir: defaultVillage,
       tanggalLahir: '1985-01-01',
       agama: 'Islam',
@@ -254,6 +262,7 @@ const getInitialStudentData = (
     ibu: {
       nama: '',
       nik: '1409050000000002',
+      tahunLahir: '',
       tempatLahir: defaultVillage,
       tanggalLahir: '1989-01-01',
       agama: 'Islam',
@@ -268,6 +277,7 @@ const getInitialStudentData = (
     wali: {
       nama: '',
       nik: '',
+      tahunLahir: '',
       hubungan: '',
       pendidikan: '',
       pekerjaan: '',
@@ -364,6 +374,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
   const [manualDiterimaClassInput, setManualDiterimaClassInput] = useState('');
   const [isManageClassesOpen, setIsManageClassesOpen] = useState(false);
   const [isCameraModalOpen, setIsCameraModalOpen] = useState(false);
+  const [isPhotoExplicitlyRemoved, setIsPhotoExplicitlyRemoved] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -382,6 +393,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
             setFormData({
               ...initialBaseline,
               ...parsed.formData,
+              fotoUrl: parsed.formData.fotoUrl || initialBaseline.fotoUrl || '',
               ayah: { ...initialBaseline.ayah, ...parsed.formData.ayah },
               ibu: { ...initialBaseline.ibu, ...parsed.formData.ibu },
               wali: { ...initialBaseline.wali, ...parsed.formData.wali },
@@ -420,6 +432,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
         setLastSavedTime(null);
       }
 
+      setIsPhotoExplicitlyRemoved(false);
       setErrors({});
       setSuccessToast(null);
       setIsManageClassesOpen(false);
@@ -455,8 +468,11 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
       try {
         const now = new Date();
         const timeStr = now.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        const draftFormData = formData.fotoUrl?.startsWith('data:')
+          ? { ...formData, fotoUrl: '' }
+          : formData;
         const draft: StudentFormDraft = {
-          formData,
+          formData: draftFormData,
           hasWali,
           activeTab,
           isManualClass,
@@ -468,16 +484,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
           isEdit: Boolean(studentToEdit),
         };
 
-        const json = JSON.stringify(draft);
-        const success = safeLocalStorageSet(draftKey, json);
-        if (!success && draft.formData.fotoUrl?.startsWith('data:')) {
-          // If quota reached, save draft without heavy base64 photo
-          const leanDraft = {
-            ...draft,
-            formData: { ...draft.formData, fotoUrl: '' }
-          };
-          safeLocalStorageSet(draftKey, JSON.stringify(leanDraft));
-        }
+        safeLocalStorageSet(draftKey, JSON.stringify(draft));
 
         safeLocalStorageSet(MODAL_OPEN_STATE_KEY, JSON.stringify({
           isOpen: true,
@@ -505,8 +512,11 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
       if (!isOpen || !isLoadedRef.current) return;
       try {
         const now = new Date();
+        const draftFormData = formData.fotoUrl?.startsWith('data:')
+          ? { ...formData, fotoUrl: '' }
+          : formData;
         const draft: StudentFormDraft = {
-          formData,
+          formData: draftFormData,
           hasWali,
           activeTab,
           isManualClass,
@@ -591,6 +601,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
       ayah: {
         nama: prev.ayah?.nama || '',
         nik: prev.ayah?.nik || '',
+        tahunLahir: prev.ayah?.tahunLahir || '',
         tempatLahir: prev.ayah?.tempatLahir || '',
         tanggalLahir: prev.ayah?.tanggalLahir || '',
         agama: prev.ayah?.agama || 'Islam',
@@ -620,6 +631,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
       ibu: {
         nama: prev.ibu?.nama || '',
         nik: prev.ibu?.nik || '',
+        tahunLahir: prev.ibu?.tahunLahir || '',
         tempatLahir: prev.ibu?.tempatLahir || '',
         tanggalLahir: prev.ibu?.tanggalLahir || '',
         agama: prev.ibu?.agama || 'Islam',
@@ -649,6 +661,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
       wali: {
         nama: prev.wali?.nama || '',
         nik: prev.wali?.nik || '',
+        tahunLahir: prev.wali?.tahunLahir || '',
         hubungan: prev.wali?.hubungan || '',
         pendidikan: prev.wali?.pendidikan || '',
         pekerjaan: prev.wali?.pekerjaan || '',
@@ -678,17 +691,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
 
   // Age calculation helper
   const calculateAge = (dobString?: string) => {
-    if (!dobString) return null;
-    const dob = new Date(dobString);
-    if (isNaN(dob.getTime())) return null;
-    const today = new Date();
-    let years = today.getFullYear() - dob.getFullYear();
-    let months = today.getMonth() - dob.getMonth();
-    if (months < 0 || (months === 0 && today.getDate() < dob.getDate())) {
-      years--;
-      months += 12;
-    }
-    return `${years} Tahun ${months} Bulan`;
+    return calculateAgeDetails(dobString)?.label ?? null;
   };
 
   // BMI status helper
@@ -717,7 +720,8 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
         return;
       }
       try {
-        const compressed = await compressPasfotoFile(file, 480, 640, 0.82);
+        const compressed = await compressPasfotoFile(file, 400, 533, 0.82);
+        setIsPhotoExplicitlyRemoved(false);
         updateField('fotoUrl', compressed.dataUrl);
         setErrors(prev => {
           const updated = { ...prev };
@@ -730,9 +734,12 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
         const reader = new FileReader();
         reader.onload = (event) => {
           const base64 = event.target?.result as string;
+          setIsPhotoExplicitlyRemoved(false);
           updateField('fotoUrl', base64);
         };
         reader.readAsDataURL(file);
+      } finally {
+        e.target.value = '';
       }
     }
   };
@@ -790,9 +797,17 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
       logActivity('EDIT', `Mendaftarkan pilihan kelas baru: ${finalClass}`);
     }
 
-    // Clean up wali if not checked
+    // Clean up wali if not checked & preserve locked photo unless explicitly removed
+    const resolvedFotoUrl = formData.fotoUrl
+      ? formData.fotoUrl
+      : (isPhotoExplicitlyRemoved ? '' : (studentToEdit?.fotoUrl || ''));
+
+    const calculatedAge = calculateAgeDetails(formData.tanggalLahir);
+
     const submissionData: Partial<Student> = {
       ...formData,
+      usia: calculatedAge ? calculatedAge.years : formData.usia,
+      fotoUrl: resolvedFotoUrl,
       kelasSekarang: finalClass,
       diterimaDiKelas: finalDiterimaClass,
       wali: hasWali ? formData.wali : undefined,
@@ -1471,7 +1486,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
                       Nama Lengkap Ayah {formData.ayah?.statusHidup === 'Masih Hidup' && <span className="text-rose-500">*</span>}
@@ -1497,6 +1512,18 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                       onChange={(e) => updateAyah('nik', e.target.value.replace(/\D/g, ''))}
                       className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono"
                       placeholder="140905..."
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">Tahun Lahir Ayah</label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={4}
+                      value={formData.ayah?.tahunLahir ?? ''}
+                      onChange={(e) => updateAyah('tahunLahir', e.target.value.replace(/\D/g, '').slice(0, 4))}
+                      className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono"
+                      placeholder="Contoh: 1982"
                     />
                   </div>
                 </div>
@@ -1599,7 +1626,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
                       Nama Lengkap Ibu {formData.ibu?.statusHidup === 'Masih Hidup' && <span className="text-rose-500">*</span>}
@@ -1625,6 +1652,18 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                       onChange={(e) => updateIbu('nik', e.target.value.replace(/\D/g, ''))}
                       className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono"
                       placeholder="140905..."
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">Tahun Lahir Ibu</label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={4}
+                      value={formData.ibu?.tahunLahir ?? ''}
+                      onChange={(e) => updateIbu('tahunLahir', e.target.value.replace(/\D/g, '').slice(0, 4))}
+                      className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono"
+                      placeholder="Contoh: 1986"
                     />
                   </div>
                 </div>
@@ -1727,7 +1766,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
 
                 {hasWali ? (
                   <div className="space-y-3 pt-2">
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                       <div>
                         <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">Nama Lengkap Wali</label>
                         <input
@@ -1757,6 +1796,18 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                           onChange={(e) => updateWali('nik', e.target.value.replace(/\D/g, ''))}
                           className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono"
                           placeholder="140905..."
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">Tahun Lahir Wali</label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={4}
+                          value={formData.wali?.tahunLahir ?? ''}
+                          onChange={(e) => updateWali('tahunLahir', e.target.value.replace(/\D/g, '').slice(0, 4))}
+                          className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono"
+                          placeholder="Contoh: 1975"
                         />
                       </div>
                     </div>
@@ -2395,7 +2446,10 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                   {formData.fotoUrl && (
                     <button
                       type="button"
-                      onClick={() => updateField('fotoUrl', '')}
+                      onClick={() => {
+                        setIsPhotoExplicitlyRemoved(true);
+                        updateField('fotoUrl', '');
+                      }}
                       className="text-[11px] text-rose-600 hover:text-rose-700 font-bold flex items-center gap-1 cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -2453,10 +2507,13 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                       {/* Preset Sample Avatars */}
                       <button
                         type="button"
-                        onClick={() => updateField('fotoUrl', formData.jenisKelamin === 'P' 
-                          ? 'https://images.unsplash.com/photo-1544717305-2782549b5136?w=240&auto=format&fit=crop&q=80'
-                          : 'https://images.unsplash.com/photo-1539571696357-5a69c17a67c6?w=240&auto=format&fit=crop&q=80'
-                        )}
+                        onClick={() => {
+                          setIsPhotoExplicitlyRemoved(false);
+                          updateField('fotoUrl', formData.jenisKelamin === 'P' 
+                            ? 'https://images.unsplash.com/photo-1544717305-2782549b5136?w=240&auto=format&fit=crop&q=80'
+                            : 'https://images.unsplash.com/photo-1539571696357-5a69c17a67c6?w=240&auto=format&fit=crop&q=80'
+                          );
+                        }}
                         className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 text-slate-800 dark:text-slate-200 text-xs font-bold rounded-lg transition-colors cursor-pointer"
                       >
                         <Sparkles className="w-3.5 h-3.5 text-amber-500" />
@@ -2471,7 +2528,11 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                       <input
                         type="text"
                         value={formData.fotoUrl || ''}
-                        onChange={(e) => updateField('fotoUrl', e.target.value)}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setIsPhotoExplicitlyRemoved(val === '');
+                          updateField('fotoUrl', val);
+                        }}
                         className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                         placeholder="https://..."
                       />
@@ -2906,6 +2967,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
           isOpen={isCameraModalOpen}
           onClose={() => setIsCameraModalOpen(false)}
           onCapture={(photoDataUrl) => {
+            setIsPhotoExplicitlyRemoved(false);
             updateField('fotoUrl', photoDataUrl);
             setErrors((prev) => {
               const updated = { ...prev };

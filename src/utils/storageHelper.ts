@@ -172,10 +172,10 @@ export function cleanupVolatileStorage(): void {
 }
 
 /**
- * Proactively repair and free localStorage quota without losing student records:
+ * Proactively repair and free localStorage quota without losing student/PTK records or locked IndexedDB photos:
  * 1. Cleans volatile draft/temp keys.
- * 2. Compresses existing 'buku_induk_students_v1' in localStorage by removing heavy base64 images
- *    (full data is preserved in IndexedDB).
+ * 2. Compacts existing 'buku_induk_students_v1' and 'buku_induk_admin_users_v1' in localStorage ONLY
+ *    (NEVER overwrites IndexedDB, because IndexedDB + dedicated photo keys hold the locked full-res photos!).
  * 3. Compacts activity logs.
  */
 export function repairStorageQuota(): void {
@@ -183,15 +183,12 @@ export function repairStorageQuota(): void {
   try {
     cleanupVolatileStorage();
 
-    // 1. Check and compress existing student cache in localStorage
+    // 1. Compact student cache in localStorage ONLY (never touch IndexedDB here!)
     const savedStudents = localStorage.getItem('buku_induk_students_v1');
     if (savedStudents) {
       try {
         const parsed = JSON.parse(savedStudents);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          // Backup to IDB first
-          idbSet('students', parsed).catch(() => {});
-          // Replace localStorage with ultra-lean version
           const ultraLean = createLeanStudentsForLocalStorage(parsed, true);
           localStorage.setItem('buku_induk_students_v1', JSON.stringify(ultraLean));
         }
@@ -200,13 +197,12 @@ export function repairStorageQuota(): void {
       }
     }
 
-    // 2. Check and compress existing teacher cache in localStorage
+    // 2. Compact teacher cache in localStorage ONLY (never touch IndexedDB here!)
     const savedTeachers = localStorage.getItem('buku_induk_admin_users_v1');
     if (savedTeachers) {
       try {
         const parsedT = JSON.parse(savedTeachers);
         if (Array.isArray(parsedT) && parsedT.length > 0) {
-          idbSet('admin_users', parsedT).catch(() => {});
           const ultraLeanT = createLeanTeachersForLocalStorage(parsedT, true);
           localStorage.setItem('buku_induk_admin_users_v1', JSON.stringify(ultraLeanT));
         }
@@ -215,7 +211,19 @@ export function repairStorageQuota(): void {
       }
     }
 
-    // 3. Compact activity logs in localStorage
+    // 3. Compact current user cache in localStorage if it contains heavy base64 photo
+    const savedCurrentUser = localStorage.getItem('buku_induk_current_user_v1');
+    if (savedCurrentUser && savedCurrentUser.length > 10000) {
+      try {
+        const parsedUser = JSON.parse(savedCurrentUser);
+        if (parsedUser && parsedUser.fotoUrl && parsedUser.fotoUrl.startsWith('data:')) {
+          const leanUser = { ...parsedUser, fotoUrl: '' };
+          localStorage.setItem('buku_induk_current_user_v1', JSON.stringify(leanUser));
+        }
+      } catch {}
+    }
+
+    // 4. Compact activity logs in localStorage
     const savedLogs = localStorage.getItem('buku_induk_logs_v1');
     if (savedLogs) {
       try {
@@ -294,18 +302,64 @@ export function safeLocalStorageRemove(key: string): void {
   } catch {}
 }
 
+// Track explicitly removed photos so intentional deletion is respected while accidental blanking is blocked
+const removedStudentPhotoIds = new Set<string>();
+const removedTeacherPhotoIds = new Set<string>();
+
 /**
- * Strip heavy base64 images from student records for ultra-compact localStorage backup,
- * while IndexedDB retains 100% full-resolution scans and pasfoto.
+ * Save single student photo directly to dedicated locked IndexedDB store
+ */
+export async function saveStudentPhotoToIdb(studentId: string, photoDataUrl: string): Promise<void> {
+  if (!studentId || !photoDataUrl) return;
+  removedStudentPhotoIds.delete(studentId);
+  try {
+    await idbSet(`student_photo_${studentId}`, photoDataUrl);
+  } catch (err) {
+    console.warn('[storageHelper] Failed to save student photo to IDB:', err);
+  }
+}
+
+/**
+ * Get single student photo directly from dedicated locked IndexedDB store
+ */
+export async function getStudentPhotoFromIdb(studentId: string): Promise<string | null> {
+  if (!studentId) return null;
+  try {
+    return await idbGet<string>(`student_photo_${studentId}`);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Explicitly remove locked student photo from IndexedDB when user deletes the photo
+ */
+export async function removeStudentPhotoFromIdb(studentId: string): Promise<void> {
+  if (!studentId) return;
+  removedStudentPhotoIds.add(studentId);
+  try {
+    await idbDelete(`student_photo_${studentId}`);
+    const existing = await idbGet<Student[]>('students');
+    if (existing && Array.isArray(existing)) {
+      const updated = existing.map(s => (s.id === studentId ? { ...s, fotoUrl: '' } : s));
+      await idbSet('students', updated);
+    }
+  } catch (err) {
+    console.warn('[storageHelper] Failed to remove student photo from IDB:', err);
+  }
+}
+
+/**
+ * Strip heavy base64 images from student records ONLY when localStorage quota is tight,
+ * while IndexedDB + dedicated photo keys retain 100% full-resolution scans and pasfoto.
  */
 export function createLeanStudentsForLocalStorage(students: Student[], ultraMode = false): Student[] {
   return students.map((s) => {
     let lean = { ...s };
 
-    // Strip large base64 profile pictures
+    // Keep compact pasfoto (<= 150KB) unless ultraMode is needed due to quota limits
     if (lean.fotoUrl && lean.fotoUrl.startsWith('data:')) {
-      if (ultraMode || lean.fotoUrl.length > 15000) {
-        // Keep empty so UI loads instant default avatar
+      if (ultraMode || lean.fotoUrl.length > 150000) {
         lean = {
           ...lean,
           fotoUrl: '',
@@ -315,7 +369,7 @@ export function createLeanStudentsForLocalStorage(students: Student[], ultraMode
 
     // Strip large base64 mutasi scans
     if (lean.mutasi?.fotoIjazah && lean.mutasi.fotoIjazah.startsWith('data:')) {
-      if (ultraMode || lean.mutasi.fotoIjazah.length > 15000) {
+      if (ultraMode || lean.mutasi.fotoIjazah.length > 30000) {
         lean = {
           ...lean,
           mutasi: {
@@ -328,7 +382,7 @@ export function createLeanStudentsForLocalStorage(students: Student[], ultraMode
 
     // Strip large base64 sttb / ijazah scans
     if (lean.sttb?.fotoIjazah && lean.sttb.fotoIjazah.startsWith('data:')) {
-      if (ultraMode || lean.sttb.fotoIjazah.length > 15000) {
+      if (ultraMode || lean.sttb.fotoIjazah.length > 30000) {
         lean = {
           ...lean,
           sttb: {
@@ -345,46 +399,61 @@ export function createLeanStudentsForLocalStorage(students: Student[], ultraMode
 
 /**
  * Save students resiliently:
- * 1. Asynchronously into IndexedDB (persists all photos, documents, scans without quota limits).
- * 2. Synchronously into localStorage as fast boot cache:
- *    - Automatically optimizes if photos or record count are large.
- *    - Never throws QuotaExceededError!
+ * 1. Locks every uploaded student photo into dedicated IndexedDB keys (`student_photo_${id}`).
+ * 2. Merges with existing IndexedDB photos so empty/unhydrated state NEVER wipes locked photos.
+ * 3. Synchronously caches in localStorage (trying full fidelity first, falling back to lean ONLY if quota exceeded).
  */
-export function persistStudentsResiliently(
+export async function persistStudentsResiliently(
   storageKey: string,
   students: Student[]
-): void {
-  // 1. IndexedDB persistence (unlimited storage, full fidelity)
-  idbSet('students', students).catch((err) => {
-    console.warn('[storageHelper] Failed to persist students to IndexedDB:', err);
+): Promise<void> {
+  // 1. Lock every uploaded base64 photo in dedicated IndexedDB vault
+  const photoSavePromises: Promise<void>[] = [];
+  students.forEach((s) => {
+    if (s.id && s.fotoUrl && s.fotoUrl.startsWith('data:')) {
+      removedStudentPhotoIds.delete(s.id);
+      photoSavePromises.push(idbSet(`student_photo_${s.id}`, s.fotoUrl).then(() => undefined).catch(() => undefined));
+    }
   });
 
-  // 2. LocalStorage persistence (fast synchronous startup cache)
-  try {
-    const hasHeavyImages = students.some(s => 
-      (s.fotoUrl && s.fotoUrl.startsWith('data:') && s.fotoUrl.length > 8000) ||
-      (s.mutasi?.fotoIjazah && s.mutasi.fotoIjazah.startsWith('data:')) ||
-      (s.sttb?.fotoIjazah && s.sttb.fotoIjazah.startsWith('data:'))
-    );
+  // 2. IndexedDB persistence (unlimited storage, full fidelity, with photo lock protection)
+  const idbPromise = idbGet<Student[]>('students').then((existingIdbStudents) => {
+    let toSave = students;
+    if (existingIdbStudents && Array.isArray(existingIdbStudents)) {
+      const existingMap = new Map(existingIdbStudents.map(e => [e.id, e]));
+      toSave = students.map(s => {
+        const prev = existingMap.get(s.id);
+        if (!prev) return s;
 
-    if (hasHeavyImages || students.length > 30) {
-      const lean = createLeanStudentsForLocalStorage(students, false);
-      const leanSuccess = safeLocalStorageSet(storageKey, JSON.stringify(lean));
-      if (!leanSuccess) {
-        const ultraLean = createLeanStudentsForLocalStorage(students, true);
-        safeLocalStorageSet(storageKey, JSON.stringify(ultraLean));
-      }
-      return;
+        let merged = s;
+        // Never overwrite a locked photo with empty string unless explicitly removed
+        if (!s.fotoUrl && !removedStudentPhotoIds.has(s.id) && prev.fotoUrl && prev.fotoUrl.startsWith('data:')) {
+          merged = { ...merged, fotoUrl: prev.fotoUrl };
+        }
+        // Preserve full-resolution scans if incoming only has placeholder
+        if (s.mutasi?.fotoIjazah === '[IDB_STORED]' && prev.mutasi?.fotoIjazah && prev.mutasi.fotoIjazah !== '[IDB_STORED]') {
+          merged = { ...merged, mutasi: { ...s.mutasi, fotoIjazah: prev.mutasi.fotoIjazah } };
+        }
+        if (s.sttb?.fotoIjazah === '[IDB_STORED]' && prev.sttb?.fotoIjazah && prev.sttb.fotoIjazah !== '[IDB_STORED]') {
+          merged = { ...merged, sttb: { ...s.sttb, fotoIjazah: prev.sttb.fotoIjazah } };
+        }
+        return merged;
+      });
     }
+    return idbSet('students', toSave);
+  }).catch((err) => {
+    console.warn('[storageHelper] Failed to persist students to IndexedDB:', err);
+    return idbSet('students', students).catch(() => false);
+  });
 
+  // 3. LocalStorage persistence (try full JSON first for instant zero-flash load on refresh!)
+  try {
     const json = JSON.stringify(students);
     const success = safeLocalStorageSet(storageKey, json);
     if (!success) {
-      // First try lean version
       const lean = createLeanStudentsForLocalStorage(students, false);
       const leanSuccess = safeLocalStorageSet(storageKey, JSON.stringify(lean));
       if (!leanSuccess) {
-        // Fallback to ultra-lean version (strip all heavy base64 data)
         const ultraLean = createLeanStudentsForLocalStorage(students, true);
         safeLocalStorageSet(storageKey, JSON.stringify(ultraLean));
       }
@@ -396,13 +465,16 @@ export function persistStudentsResiliently(
       safeLocalStorageSet(storageKey, JSON.stringify(ultraLean));
     } catch {}
   }
+
+  await Promise.all([...photoSavePromises, idbPromise]);
 }
 
 /**
- * Save single teacher photo directly to dedicated IndexedDB store
+ * Save single teacher photo directly to dedicated locked IndexedDB store
  */
 export async function saveTeacherPhotoToIdb(teacherId: string, photoDataUrl: string): Promise<void> {
   if (!teacherId || !photoDataUrl) return;
+  removedTeacherPhotoIds.delete(teacherId);
   try {
     await idbSet(`gtk_photo_${teacherId}`, photoDataUrl);
   } catch (err) {
@@ -411,7 +483,7 @@ export async function saveTeacherPhotoToIdb(teacherId: string, photoDataUrl: str
 }
 
 /**
- * Get single teacher photo directly from dedicated IndexedDB store
+ * Get single teacher photo directly from dedicated locked IndexedDB store
  */
 export async function getTeacherPhotoFromIdb(teacherId: string): Promise<string | null> {
   if (!teacherId) return null;
@@ -423,6 +495,24 @@ export async function getTeacherPhotoFromIdb(teacherId: string): Promise<string 
 }
 
 /**
+ * Explicitly remove locked teacher photo from IndexedDB when user deletes the photo
+ */
+export async function removeTeacherPhotoFromIdb(teacherId: string): Promise<void> {
+  if (!teacherId) return;
+  removedTeacherPhotoIds.add(teacherId);
+  try {
+    await idbDelete(`gtk_photo_${teacherId}`);
+    const existing = await idbGet<AdminUser[]>('admin_users');
+    if (existing && Array.isArray(existing)) {
+      const updated = existing.map(t => (t.id === teacherId ? { ...t, fotoUrl: '' } : t));
+      await idbSet('admin_users', updated);
+    }
+  } catch (err) {
+    console.warn('[storageHelper] Failed to remove teacher photo from IDB:', err);
+  }
+}
+
+/**
  * Strip heavy base64 profile pictures from teacher/staff records ONLY as extreme fallback for localStorage quota,
  * while IndexedDB retains 100% full-resolution photos without quota limits.
  */
@@ -430,7 +520,6 @@ export function createLeanTeachersForLocalStorage(teachers: AdminUser[], ultraMo
   return teachers.map((t) => {
     let lean = { ...t };
     if (lean.fotoUrl && lean.fotoUrl.startsWith('data:')) {
-      // In ultraMode or if single photo is abnormally large (>150KB), strip for localStorage cache only
       if (ultraMode || lean.fotoUrl.length > 200000) {
         lean = {
           ...lean,
@@ -444,29 +533,31 @@ export function createLeanTeachersForLocalStorage(teachers: AdminUser[], ultraMo
 
 /**
  * Save teachers & staff resiliently:
- * 1. Persists individual photos in dedicated IndexedDB keys (`gtk_photo_${id}`) so they can NEVER be lost or overwritten by race conditions.
- * 2. Asynchronously saves full list into IndexedDB ('admin_users').
+ * 1. Persists individual photos in dedicated IndexedDB keys (`gtk_photo_${id}`) so they can NEVER be lost or overwritten.
+ * 2. Asynchronously saves full list into IndexedDB ('admin_users') with photo lock protection.
  * 3. Synchronously saves into localStorage for instant boot (keeping photos unless quota is strictly exceeded).
  */
-export function persistTeachersResiliently(
+export async function persistTeachersResiliently(
   storageKey: string,
   teachers: AdminUser[]
-): void {
+): Promise<void> {
   // 1. Dedicated photo backup in IndexedDB for each teacher with a photo
+  const photoSavePromises: Promise<void>[] = [];
   teachers.forEach((t) => {
     if (t.id && t.fotoUrl && t.fotoUrl.startsWith('data:')) {
-      idbSet(`gtk_photo_${t.id}`, t.fotoUrl).catch(() => {});
+      removedTeacherPhotoIds.delete(t.id);
+      photoSavePromises.push(idbSet(`gtk_photo_${t.id}`, t.fotoUrl).then(() => undefined).catch(() => undefined));
     }
   });
 
   // 2. IndexedDB persistence (unlimited storage, full fidelity)
-  // Merge with existing IDB photos if incoming teacher has empty photo to prevent accidental blanking
-  idbGet<AdminUser[]>('admin_users').then((existingIdbTeachers) => {
+  // Merge with existing IDB photos if incoming teacher has empty photo (unless explicitly removed)
+  const idbPromise = idbGet<AdminUser[]>('admin_users').then((existingIdbTeachers) => {
     let toSave = teachers;
     if (existingIdbTeachers && Array.isArray(existingIdbTeachers)) {
       const existingMap = new Map(existingIdbTeachers.map(e => [e.id, e]));
       toSave = teachers.map(t => {
-        if (!t.fotoUrl && existingMap.has(t.id)) {
+        if (!t.fotoUrl && !removedTeacherPhotoIds.has(t.id) && existingMap.has(t.id)) {
           const prev = existingMap.get(t.id);
           if (prev?.fotoUrl && prev.fotoUrl.startsWith('data:')) {
             return { ...t, fotoUrl: prev.fotoUrl };
@@ -478,26 +569,21 @@ export function persistTeachersResiliently(
     return idbSet('admin_users', toSave);
   }).catch((err) => {
     console.warn('[storageHelper] Failed to persist teachers to IndexedDB:', err);
-    // Fallback direct set
-    idbSet('admin_users', teachers).catch(() => {});
+    return idbSet('admin_users', teachers).catch(() => false);
   });
 
   // 3. LocalStorage persistence
-  // FIRST: Save full teachers object including photos!
   try {
     const fullJson = JSON.stringify(teachers);
     const success = safeLocalStorageSet(storageKey, fullJson);
-    if (success) {
-      return; // Succeeded! Full photos are cached in localStorage!
-    }
-
-    // Only if quota is exceeded, try graceful lean compression
-    console.warn('[storageHelper] LocalStorage full for teachers, attempting lean compression...');
-    const lean = createLeanTeachersForLocalStorage(teachers, false);
-    const leanSuccess = safeLocalStorageSet(storageKey, JSON.stringify(lean));
-    if (!leanSuccess) {
-      const ultraLean = createLeanTeachersForLocalStorage(teachers, true);
-      safeLocalStorageSet(storageKey, JSON.stringify(ultraLean));
+    if (!success) {
+      console.warn('[storageHelper] LocalStorage full for teachers, attempting lean compression...');
+      const lean = createLeanTeachersForLocalStorage(teachers, false);
+      const leanSuccess = safeLocalStorageSet(storageKey, JSON.stringify(lean));
+      if (!leanSuccess) {
+        const ultraLean = createLeanTeachersForLocalStorage(teachers, true);
+        safeLocalStorageSet(storageKey, JSON.stringify(ultraLean));
+      }
     }
   } catch (err) {
     console.warn('[storageHelper] Failed to serialize teachers for localStorage:', err);
@@ -506,5 +592,7 @@ export function persistTeachersResiliently(
       safeLocalStorageSet(storageKey, JSON.stringify(ultraLean));
     } catch {}
   }
+
+  await Promise.all([...photoSavePromises, idbPromise]);
 }
 

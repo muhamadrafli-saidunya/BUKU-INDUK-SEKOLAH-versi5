@@ -5,10 +5,84 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
+const FLEXIBLE_MONTH_MAP: Record<string, number> = {
+  januari: 1, jan: 1, january: 1,
+  februari: 2, feb: 2, february: 2,
+  maret: 3, mar: 3, march: 3,
+  april: 4, apr: 4,
+  mei: 5, may: 5,
+  juni: 6, jun: 6, june: 6,
+  juli: 7, jul: 7, july: 7,
+  agustus: 8, agu: 8, ags: 8, aug: 8, august: 8,
+  september: 9, sep: 9, sept: 9,
+  oktober: 10, okt: 10, oct: 10, october: 10,
+  november: 11, nov: 11,
+  desember: 12, des: 12, dec: 12, december: 12,
+};
+
+export function parseFlexibleDateParts(dateString?: string): { year: number; month: number; day: number } | null {
+  if (!dateString || typeof dateString !== 'string') return null;
+  const clean = dateString.trim();
+  if (!clean) return null;
+
+  // 1. YYYY-MM-DD, YYYY/MM/DD, YYYY.MM.DD (with optional ISO time suffix)
+  const isoMatch = clean.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s].*)?$/);
+  if (isoMatch) {
+    const year = parseInt(isoMatch[1], 10);
+    const month = parseInt(isoMatch[2], 10);
+    const day = parseInt(isoMatch[3], 10);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return { year, month, day };
+    }
+  }
+
+  // 2. DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY
+  const dmyMatch = clean.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
+  if (dmyMatch) {
+    const day = parseInt(dmyMatch[1], 10);
+    const month = parseInt(dmyMatch[2], 10);
+    const year = parseInt(dmyMatch[3], 10);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return { year, month, day };
+    }
+  }
+
+  // 3. DD [Nama Bulan] YYYY or [Nama Bulan] YYYY (e.g. "12 Oktober 2026", "Oktober 2026")
+  const textMatch = clean.toLowerCase().match(/^(?:(\d{1,2})\s+)?([a-z]+)\s+(\d{4})$/);
+  if (textMatch && FLEXIBLE_MONTH_MAP[textMatch[2]]) {
+    const day = textMatch[1] ? parseInt(textMatch[1], 10) : 1;
+    const month = FLEXIBLE_MONTH_MAP[textMatch[2]];
+    const year = parseInt(textMatch[3], 10);
+    if (day >= 1 && day <= 31) {
+      return { year, month, day };
+    }
+  }
+
+  // 4. Native Date fallback (e.g. full Date string)
+  const parsed = new Date(clean);
+  if (!isNaN(parsed.getTime())) {
+    return {
+      year: parsed.getFullYear(),
+      month: parsed.getMonth() + 1,
+      day: parsed.getDate(),
+    };
+  }
+
+  return null;
+}
+
+export function getFlexibleDateTimestamp(dateString?: string): number {
+  const parts = parseFlexibleDateParts(dateString);
+  if (!parts) return 0;
+  return Date.UTC(parts.year, parts.month - 1, parts.day);
+}
+
 export function formatIndonesianDate(dateString?: string): string {
   if (!dateString) return '-';
   try {
-    const d = new Date(dateString);
+    const parts = parseFlexibleDateParts(dateString);
+    if (!parts) return dateString;
+    const d = new Date(parts.year, parts.month - 1, parts.day);
     if (isNaN(d.getTime())) return dateString;
     return d.toLocaleDateString('id-ID', {
       day: 'numeric',
@@ -23,7 +97,9 @@ export function formatIndonesianDate(dateString?: string): string {
 export function formatShortDate(dateString?: string): string {
   if (!dateString) return '-';
   try {
-    const d = new Date(dateString);
+    const parts = parseFlexibleDateParts(dateString);
+    if (!parts) return dateString;
+    const d = new Date(parts.year, parts.month - 1, parts.day);
     if (isNaN(d.getTime())) return dateString;
     return d.toLocaleDateString('id-ID', {
       day: '2-digit',
@@ -153,3 +229,36 @@ export function getRomanMonth(monthIndexOrDate?: number | Date | string): string
   }
   return romanMonths[new Date().getMonth()] || 'X';
 }
+
+/**
+ * Menghitung usia (tahun & bulan) secara akurat dari string tanggal lahir
+ * Menggunakan parseFlexibleDateParts agar bebas pergeseran zona waktu UTC
+ */
+export function calculateAgeDetails(dobString?: string): { years: number; months: number; label: string } | null {
+  const parts = parseFlexibleDateParts(dobString);
+  if (!parts) return null;
+
+  const today = new Date();
+  const currentYear = today.getFullYear();
+  const currentMonth = today.getMonth() + 1;
+  const currentDay = today.getDate();
+
+  let years = currentYear - parts.year;
+  let months = currentMonth - parts.month;
+  if (currentDay < parts.day) {
+    months--;
+  }
+  if (months < 0) {
+    years--;
+    months += 12;
+  }
+
+  if (years < 0) return null;
+
+  return {
+    years,
+    months,
+    label: `${years} Tahun ${months} Bulan`,
+  };
+}
+

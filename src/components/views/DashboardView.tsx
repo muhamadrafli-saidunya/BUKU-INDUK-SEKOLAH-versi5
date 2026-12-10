@@ -26,7 +26,11 @@ import {
   ShieldAlert,
   UserCog,
   BarChart3,
-  FileCheck
+  FileCheck,
+  Save,
+  CheckCircle2,
+  Loader2,
+  X
 } from 'lucide-react';
 import { 
   BarChart, 
@@ -81,7 +85,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     exportDatabaseJSON,
     adminUsers,
     rolePermissions,
-    securitySettings
+    securitySettings,
+    lastSavedAt,
+    saveAllAppData
   } = useSchool();
 
   // Active TP & UI state
@@ -89,7 +95,42 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const activeSemester = schoolProfile.semesterAktif || 'Ganjil';
   const [chartMode, setChartMode] = useState<'grouped' | 'stacked'>('grouped');
   const [isEditTPModalOpen, setIsEditTPModalOpen] = useState(false);
+  const [isSavingAll, setIsSavingAll] = useState(false);
+  const [saveFeedback, setSaveFeedback] = useState<{
+    success: boolean;
+    message: string;
+    targets: string[];
+    savedAt: string;
+  } | null>(null);
   const activeTeacherCount = useMemo(() => adminUsers.filter(isTeacherActive).length, [adminUsers]);
+
+  const handleSaveAllChanges = async () => {
+    if (isSavingAll) return;
+    setIsSavingAll(true);
+    try {
+      const result = await saveAllAppData();
+      setSaveFeedback(result);
+    } finally {
+      setIsSavingAll(false);
+    }
+  };
+
+  const formattedLastSaved = useMemo(() => {
+    if (!lastSavedAt) return null;
+    try {
+      const dt = new Date(lastSavedAt);
+      if (Number.isNaN(dt.getTime())) return null;
+      return dt.toLocaleString('id-ID', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    } catch {
+      return null;
+    }
+  }, [lastSavedAt]);
 
   const projectedStudents = useMemo(() => {
     return projectStudentsForAcademicYear(students, activeTP, '2026/2027');
@@ -304,6 +345,22 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            {currentRole !== 'umum' && (
+              <button
+                type="button"
+                onClick={handleSaveAllChanges}
+                disabled={isSavingAll}
+                className="flex items-center gap-2 px-4 py-2.5 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-70 text-slate-950 text-xs font-extrabold rounded-xl shadow-lg transition-all transform hover:-translate-y-0.5 cursor-pointer"
+                title="Simpan seluruh perubahan data siswa, PTK, profil sekolah, dan pengaturan aplikasi"
+              >
+                {isSavingAll ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Save className="w-4 h-4" />
+                )}
+                <span>{isSavingAll ? 'Menyimpan...' : 'Simpan Perubahan'}</span>
+              </button>
+            )}
             <button
               onClick={() => setActiveTab('teachers')}
               className="flex items-center gap-1.5 px-3.5 py-2.5 bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-400/40 text-xs font-bold rounded-xl backdrop-blur-xs transition-all shadow-xs"
@@ -338,7 +395,60 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </button>
           </div>
         </div>
+        {formattedLastSaved && (
+          <div className="relative z-10 mt-3 pt-2.5 border-t border-white/15 flex flex-wrap items-center justify-between gap-2 text-[11px] text-blue-100/90">
+            <span className="inline-flex items-center gap-1.5 font-semibold">
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+              Terakhir disimpan: <strong className="text-white">{formattedLastSaved}</strong>
+            </span>
+            <span className="text-[10px] text-blue-200/80">
+              Mencakup data siswa, guru & tendik, profil sekolah, foto profil, dan pengaturan sistem
+            </span>
+          </div>
+        )}
       </div>
+
+      {/* Save Confirmation Banner */}
+      {saveFeedback && (
+        <div
+          className={cn(
+            "p-4 rounded-2xl border shadow-xs flex items-start justify-between gap-3 animate-in fade-in duration-200",
+            saveFeedback.success
+              ? "bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-700/60 text-emerald-950 dark:text-emerald-200"
+              : "bg-red-50 dark:bg-red-950/40 border-red-300 dark:border-red-700/60 text-red-950 dark:text-red-200"
+          )}
+        >
+          <div className="flex items-start gap-3">
+            <div
+              className={cn(
+                "w-9 h-9 rounded-xl flex items-center justify-center shrink-0",
+                saveFeedback.success ? "bg-emerald-600 text-white" : "bg-red-600 text-white"
+              )}
+            >
+              <CheckCircle2 className="w-5 h-5" />
+            </div>
+            <div>
+              <h4 className="text-xs font-black uppercase tracking-wide">
+                {saveFeedback.success ? 'Perubahan Data Berhasil Disimpan' : 'Gagal Menyimpan Perubahan'}
+              </h4>
+              <p className="text-xs mt-0.5 leading-relaxed">{saveFeedback.message}</p>
+              {saveFeedback.targets.length > 0 && (
+                <p className="text-[11px] mt-1 font-semibold opacity-85">
+                  Media simpan: {saveFeedback.targets.join(' • ')}
+                </p>
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSaveFeedback(null)}
+            className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
+            aria-label="Tutup notifikasi simpan"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* KPI Cards Grid */}
       {/* Alert Banner: Empty School Profile Fields Notification */}

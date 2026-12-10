@@ -38,7 +38,7 @@ import {
   CheckCircle
 } from 'lucide-react';
 import { Student } from '../../types';
-import { formatIndonesianDate, cn } from '../../lib/utils';
+import { formatIndonesianDate, cn, calculateAgeDetails } from '../../lib/utils';
 import { useSchool } from '../../context/SchoolContext';
 import { 
   OfficialNationalLogo,
@@ -48,7 +48,7 @@ import {
 } from '../../utils/logoHelper';
 import { IjazahViewerModal } from './IjazahViewerModal';
 import { CameraCaptureModal } from './CameraCaptureModal';
-import { compressImageFile } from '../../utils/imageCompressor';
+import { compressImageFile, compressPasfotoFile } from '../../utils/imageCompressor';
 
 interface StudentDetailModalProps {
   student: Student | null;
@@ -118,6 +118,11 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
     const fresh = students.find(s => s.id === incomingStudent.id) || incomingStudent;
     return fresh;
   }, [incomingStudent, internalStudent, students]);
+
+  const computedAge = React.useMemo(
+    () => (student?.tanggalLahir ? calculateAgeDetails(student.tanggalLahir) : null),
+    [student?.tanggalLahir]
+  );
 
   // Active student list based on scope
   const activeStudentList = React.useMemo(() => {
@@ -233,7 +238,7 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
     setIsCompressingDirect(true);
     try {
       if (uploadTarget === 'foto') {
-        const res = await compressImageFile(file, 800, 1000, 0.85);
+        const res = await compressPasfotoFile(file, 400, 533, 0.82);
         updateStudent(student.id, { fotoUrl: res.dataUrl });
       } else {
         const res = await compressImageFile(file, 1400, 1400, 0.85);
@@ -795,7 +800,8 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
                         <span className="text-slate-500 font-medium">Tempat, Tanggal Lahir:</span>
                         <span className="font-bold text-slate-800 dark:text-slate-200 sm:text-right">
-                          {student.tempatLahir}, {formatIndonesianDate(student.tanggalLahir)} {student.usia ? `(${student.usia} tahun)` : ''}
+                          {student.tempatLahir}, {formatIndonesianDate(student.tanggalLahir)}{' '}
+                          {computedAge ? `(${computedAge.label})` : student.usia ? `(${student.usia} tahun)` : ''}
                         </span>
                       </div>
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
@@ -839,7 +845,8 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
                     <div className="flex flex-col sm:flex-row sm:items-baseline py-2 px-1 border-b border-slate-100 dark:border-slate-800/70">
                       <span className="w-full sm:w-48 text-slate-500 dark:text-slate-400 font-medium shrink-0">Tempat, Tanggal Lahir</span>
                       <span className="font-semibold text-slate-800 dark:text-slate-200 flex-1">
-                        {student.tempatLahir}, {formatIndonesianDate(student.tanggalLahir)} {student.usia ? `(${student.usia} tahun)` : ''}
+                        {student.tempatLahir}, {formatIndonesianDate(student.tanggalLahir)}{' '}
+                        {computedAge ? `(${computedAge.label})` : student.usia ? `(${student.usia} tahun)` : ''}
                       </span>
                     </div>
                     <div className="flex flex-col sm:flex-row sm:items-baseline py-2 px-1 border-b border-slate-100 dark:border-slate-800/70">
@@ -1216,7 +1223,9 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
                     </div>
                     <div className="flex flex-col sm:flex-row sm:items-baseline py-2 px-1 border-b border-blue-100 dark:border-blue-900/40">
                       <span className="w-full sm:w-40 text-slate-500 dark:text-slate-400 font-medium shrink-0">Tahun Lahir</span>
-                      <span className="text-slate-800 dark:text-slate-200 font-semibold flex-1">{student.ayah.tahunLahir || '-'}</span>
+                      <span className="text-slate-800 dark:text-slate-200 font-semibold flex-1">
+                        {student.ayah.tahunLahir || (student.ayah.tanggalLahir ? student.ayah.tanggalLahir.slice(0, 4) : '-')}
+                      </span>
                     </div>
                     <div className="flex flex-col sm:flex-row sm:items-baseline py-2 px-1 border-b border-blue-100 dark:border-blue-900/40">
                       <span className="w-full sm:w-40 text-slate-500 dark:text-slate-400 font-medium shrink-0">Pendidikan Terakhir</span>
@@ -1254,7 +1263,9 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
                     </div>
                     <div className="flex flex-col sm:flex-row sm:items-baseline py-2 px-1 border-b border-rose-100 dark:border-rose-900/40">
                       <span className="w-full sm:w-40 text-slate-500 dark:text-slate-400 font-medium shrink-0">Tahun Lahir</span>
-                      <span className="text-slate-800 dark:text-slate-200 font-semibold flex-1">{student.ibu.tahunLahir || '-'}</span>
+                      <span className="text-slate-800 dark:text-slate-200 font-semibold flex-1">
+                        {student.ibu.tahunLahir || (student.ibu.tanggalLahir ? student.ibu.tanggalLahir.slice(0, 4) : '-')}
+                      </span>
                     </div>
                     <div className="flex flex-col sm:flex-row sm:items-baseline py-2 px-1 border-b border-rose-100 dark:border-rose-900/40">
                       <span className="w-full sm:w-40 text-slate-500 dark:text-slate-400 font-medium shrink-0">Pendidikan Terakhir</span>
@@ -1290,6 +1301,10 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
                       <div className="flex flex-col sm:flex-row sm:items-baseline py-2 px-1 border-b border-amber-100 dark:border-amber-900/40">
                         <span className="w-full sm:w-40 text-slate-500 dark:text-slate-400 font-medium shrink-0">NIK Wali</span>
                         <span className="font-mono text-slate-800 dark:text-slate-200 font-semibold flex-1">{student.wali.nik || '-'}</span>
+                      </div>
+                      <div className="flex flex-col sm:flex-row sm:items-baseline py-2 px-1 border-b border-amber-100 dark:border-amber-900/40">
+                        <span className="w-full sm:w-40 text-slate-500 dark:text-slate-400 font-medium shrink-0">Tahun Lahir</span>
+                        <span className="text-slate-800 dark:text-slate-200 font-semibold flex-1">{student.wali.tahunLahir || '-'}</span>
                       </div>
                       <div className="flex flex-col sm:flex-row sm:items-baseline py-2 px-1 border-b border-amber-100 dark:border-amber-900/40">
                         <span className="w-full sm:w-40 text-slate-500 dark:text-slate-400 font-medium shrink-0">Pendidikan Terakhir</span>

@@ -1,5 +1,5 @@
 import { Student, StudentStatus } from '../types';
-import { getAcademicYearFromDate } from '../lib/utils';
+import { getAcademicYearFromDate, getFlexibleDateTimestamp } from '../lib/utils';
 
 /**
  * Mengambil tahun awal dari format Tahun Pelajaran (misal: "2025/2026" -> 2025, "2024" -> 2024)
@@ -320,6 +320,187 @@ export function projectStudentsForAcademicYear(
   baseSchoolTP: string = '2026/2027'
 ): ProjectedStudent[] {
   return students.map(s => projectStudentForAcademicYear(s, targetTP, baseSchoolTP));
+}
+
+export interface BantuanEligibleStudent extends ProjectedStudent {
+  isMutasiStudent: boolean;
+  exitDateStr: string;
+  exitDateTs: number;
+  exitTP: string;
+  isExitWithinSelectedTP: boolean;
+}
+
+export function getMutasiExitInfo(student: Student): {
+  isMutasiKeluar: boolean;
+  exitDateStr: string;
+  exitDateTs: number;
+  exitTP: string;
+  exitTPStartYear: number | null;
+} {
+  const isMutasiKeluar = student.status === 'Mutasi Keluar' || Boolean(student.mutasi);
+  const exitDateStr = (student.mutasi?.tglMeninggalkan || student.mutasi?.dikeluarkanTanggal || '').trim();
+  const exitDateTs = getFlexibleDateTimestamp(exitDateStr);
+  const exitTP =
+    getAcademicYearFromDate(exitDateStr) ||
+    (student.mutasi?.tahunAjaran && /^\d{4}\/\d{4}$/.test(student.mutasi.tahunAjaran.trim())
+      ? student.mutasi.tahunAjaran.trim()
+      : '');
+  const exitTPStartYear = exitTP ? getAcademicYearStart(exitTP) : null;
+
+  return {
+    isMutasiKeluar,
+    exitDateStr,
+    exitDateTs,
+    exitTP,
+    exitTPStartYear,
+  };
+}
+
+function reconstructRombelForGrade(rawClass: string, targetGrade: number): string {
+  let projectedRombel = `Kelas ${targetGrade}`;
+  const numMatch = rawClass.match(/^(\s*(?:kelas|tingkat|rombel)?\s*)([1-6])(.*)$/i);
+  if (numMatch) {
+    const prefix = numMatch[1] || 'Kelas ';
+    const suffix = numMatch[3] || '';
+    projectedRombel = `${prefix}${targetGrade}${suffix}`.trim();
+  } else if (
+    /\bvi\b/i.test(rawClass) ||
+    /\bv\b/i.test(rawClass) ||
+    /\biv\b/i.test(rawClass) ||
+    /\biii\b/i.test(rawClass) ||
+    /\bii\b/i.test(rawClass) ||
+    /\bi\b/i.test(rawClass)
+  ) {
+    const romanGrades = ['', 'I', 'II', 'III', 'IV', 'V', 'VI'];
+    projectedRombel = `Kelas ${romanGrades[targetGrade] || targetGrade}`;
+  }
+  return projectedRombel;
+}
+
+/**
+ * Mengambil seluruh siswa yang berhak muncul di menu "Tambahkan Bantuan & Riwayat Bantuan Siswa"
+ * untuk Tahun Pelajaran tertentu:
+ * 1. Siswa aktif reguler & alumni yang pada TP tersebut masih berstatus aktif.
+ * 2. Siswa mutasi keluar pada SELURUH Tahun Pelajaran saat siswa tersebut masih aktif di sekolah ini
+ *    (mulai dari tahun masuk hingga TP ketika siswa keluar sebelum tanggal keluar).
+ */
+export function getEligibleStudentsForBantuanInTP(
+  students: Student[],
+  targetTP: string,
+  baseSchoolTP: string = '2026/2027'
+): BantuanEligibleStudent[] {
+  const targetStartYear = getAcademicYearStart(targetTP);
+  const tpStartTs = Date.UTC(targetStartYear, 6, 1); // 1 Juli targetStartYear
+  const tpEndTs = Date.UTC(targetStartYear + 1, 5, 30); // 30 Juni targetStartYear + 1
+
+  const result: BantuanEligibleStudent[] = [];
+
+  for (const student of students) {
+    const projected = projectStudentForAcademicYear(student, targetTP, baseSchoolTP);
+    const { isMutasiKeluar, exitDateStr, exitDateTs, exitTP, exitTPStartYear } = getMutasiExitInfo(student);
+
+    if (!isMutasiKeluar) {
+      if (projected.status === 'Aktif' && isKelas1Sampai6(projected.kelasSekarang)) {
+        result.push({
+          ...projected,
+          isMutasiStudent: false,
+          exitDateStr: '',
+          exitDateTs: 0,
+          exitTP: '',
+          isExitWithinSelectedTP: false,
+        });
+      }
+      continue;
+    }
+
+    // Siswa Mutasi Keluar: cek rentang aktif di sekolah ini (sejak diterima s/d sebelum tanggal keluar)
+    const admDateStr = (student.tanggalDiterima || '').trim();
+    const admDateTs = getFlexibleDateTimestamp(admDateStr);
+    const admTP = getAcademicYearFromDate(admDateStr);
+    let admissionStartYear: number | null = null;
+    if (admTP) {
+      admissionStartYear = getAcademicYearStart(admTP);
+    } else if (student.tahunMasuk && /^\d{4}/.test(student.tahunMasuk.trim())) {
+      admissionStartYear = parseInt(student.tahunMasuk.trim().slice(0, 4), 10);
+    }
+
+    // Jika tahun ajaran target sebelum tahun siswa masuk -> belum bersekolah di sini
+    if (admissionStartYear !== null && targetStartYear < admissionStartYear) {
+      continue;
+    }
+
+    // Jika tanggal masuk >= tanggal keluar -> tidak ada masa aktif valid
+    if (admDateTs > 0 && exitDateTs > 0 && admDateTs >= exitDateTs) {
+      continue;
+    }
+
+    // Cek batas akhir sebelum tanggal keluar
+    if (exitDateTs > 0) {
+      // Jika sudah keluar pada atau sebelum 1 Juli awal TP target, berarti di TP target sudah tidak aktif
+      if (exitDateTs <= tpStartTs) {
+        continue;
+      }
+    } else if (exitTPStartYear !== null) {
+      if (targetStartYear > exitTPStartYear) {
+        continue;
+      }
+    } else if (projected.status !== 'Aktif') {
+      continue;
+    }
+
+    // Tentukan acuan kelas & tahun untuk memproyeksikan tingkat kelas siswa mutasi pada TP target
+    let anchorYear = getAcademicYearStart(baseSchoolTP);
+    let anchorClass = isKelas1Sampai6(student.kelasSekarang)
+      ? student.kelasSekarang
+      : student.mutasi?.dariKelas || 'Kelas 1';
+
+    if (student.tahunPelajaranKelasSekarang) {
+      anchorYear = getAcademicYearStart(student.tahunPelajaranKelasSekarang);
+      anchorClass = isKelas1Sampai6(student.kelasSekarang)
+        ? student.kelasSekarang
+        : student.mutasi?.dariKelas || 'Kelas 1';
+    } else if (student.mutasi?.dariKelas && isKelas1Sampai6(student.mutasi.dariKelas) && exitTPStartYear !== null) {
+      anchorYear = exitTPStartYear;
+      anchorClass = student.mutasi.dariKelas;
+    } else if (exitTPStartYear !== null) {
+      anchorYear = exitTPStartYear;
+    }
+
+    const anchorGrade = getTingkatKelasNumber(anchorClass);
+    const projectedGrade = anchorGrade + (targetStartYear - anchorYear);
+
+    if (projectedGrade < 1 || projectedGrade > 6) {
+      continue;
+    }
+
+    if (
+      student.diterimaDiKelas &&
+      isKelas1Sampai6(student.diterimaDiKelas) &&
+      projectedGrade < getTingkatKelasNumber(student.diterimaDiKelas)
+    ) {
+      continue;
+    }
+
+    const projectedRombel = reconstructRombelForGrade(anchorClass, projectedGrade);
+    const isExitWithinSelectedTP = exitDateTs > tpStartTs && exitDateTs <= tpEndTs;
+
+    result.push({
+      ...projected,
+      kelasSekarang: projectedRombel,
+      status: 'Aktif',
+      projectedRombel,
+      projectedStatus: 'Aktif',
+      projectedTingkat: projectedGrade,
+      isBelumMasukSD: false,
+      isMutasiStudent: true,
+      exitDateStr,
+      exitDateTs,
+      exitTP,
+      isExitWithinSelectedTP,
+    });
+  }
+
+  return result;
 }
 
 /**

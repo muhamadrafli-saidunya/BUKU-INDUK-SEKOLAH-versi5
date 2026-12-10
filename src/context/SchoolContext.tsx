@@ -25,11 +25,16 @@ import {
   syncAllToSql, 
   fetchStudentsFromSql 
 } from '../services/sqlDatabaseService';
+import { syncAppDataToFirestore } from '../services/firestoreSyncService';
 import { 
   persistStudentsResiliently, 
   persistTeachersResiliently,
+  saveStudentPhotoToIdb,
+  getStudentPhotoFromIdb,
+  removeStudentPhotoFromIdb,
   saveTeacherPhotoToIdb,
   getTeacherPhotoFromIdb,
+  removeTeacherPhotoFromIdb,
   safeLocalStorageSet, 
   safeLocalStorageGet, 
   safeLocalStorageRemove,
@@ -549,6 +554,10 @@ interface SchoolContextType {
   isSqlConnected: boolean;
   syncToSqlDatabase: () => Promise<{ success: boolean; message: string }>;
   fetchFromSqlDatabase: () => Promise<{ success: boolean; count: number }>;
+
+  // Manual Global Save
+  lastSavedAt: string | null;
+  saveAllAppData: () => Promise<{ success: boolean; message: string; savedAt: string; targets: string[] }>;
 }
 
 const SchoolContext = createContext<SchoolContextType | undefined>(undefined);
@@ -567,6 +576,7 @@ const STORAGE_KEY_SECURITY = 'buku_induk_security_v1';
 const STORAGE_KEY_AUTH = 'buku_induk_auth_state_v1';
 const STORAGE_KEY_CURRENT_USER = 'buku_induk_current_user_v1';
 const STORAGE_KEY_DELETED_TEACHERS = 'buku_induk_deleted_teacher_ids_v1';
+const STORAGE_KEY_LAST_SAVED = 'buku_induk_last_saved_v1';
 
 // Helper to ensure 'diterimaDiKelas' is properly formatted and converts legacy/mistyped '7', '7A', 'Kelas 7' to 'Kelas 1'
 export const sanitizeDiterimaDiKelas = (val?: string): string => {
@@ -643,116 +653,169 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   });
 
+  const hasHydratedStudentsRef = useRef(false);
   const hasHydratedTeachersRef = useRef(false);
+  const studentsRef = useRef<Student[]>([]);
+  studentsRef.current = students;
+  const adminUsersRef = useRef<AdminUser[]>([]);
 
-  // Asynchronously hydrate full-fidelity student records (including high-res scans and photos) from IndexedDB
-  useEffect(() => {
-    let isMounted = true;
-    (async () => {
-      try {
-        const isCleared = localStorage.getItem(STORAGE_KEY_ALL_CLEARED) === 'true';
-        if (isCleared) {
-          hasHydratedTeachersRef.current = true;
-          return;
-        }
-
+  // Reusable locked photo hydration from IndexedDB (runs on boot and whenever switching accounts/roles)
+  const hydrateLockedPhotosFromVault = React.useCallback(async () => {
+    try {
+      const isCleared = localStorage.getItem(STORAGE_KEY_ALL_CLEARED) === 'true';
+      if (!isCleared) {
         const rawDeleted = localStorage.getItem(STORAGE_KEY_DELETED_STUDENTS);
         const deletedSet = new Set<string>(rawDeleted ? JSON.parse(rawDeleted) : []);
 
         const idbStudents = await idbGet<Student[]>('students');
-        if (isMounted && idbStudents && Array.isArray(idbStudents) && idbStudents.length > 0) {
-          setStudents((current) => {
-            const idbMap = new Map(idbStudents.map(s => [s.id, s]));
-            let hasEnriched = false;
-            const merged = current.map(s => {
-              if (deletedSet.has(s.id)) return s;
-              const fromIdb = idbMap.get(s.id);
-              if (fromIdb) {
-                const enrichedPhoto = (!s.fotoUrl && fromIdb.fotoUrl) ? fromIdb.fotoUrl : s.fotoUrl;
-                const enrichedMutasi = (s.mutasi?.fotoIjazah === '[IDB_STORED]' && fromIdb.mutasi?.fotoIjazah) 
-                  ? { ...s.mutasi, fotoIjazah: fromIdb.mutasi.fotoIjazah } 
-                  : s.mutasi;
-                const enrichedSttb = (s.sttb?.fotoIjazah === '[IDB_STORED]' && fromIdb.sttb?.fotoIjazah) 
-                  ? { ...s.sttb, fotoIjazah: fromIdb.sttb.fotoIjazah } 
-                  : s.sttb;
-                const sanitizedDiterima = sanitizeDiterimaDiKelas(s.diterimaDiKelas || fromIdb.diterimaDiKelas);
-                if (enrichedPhoto !== s.fotoUrl || enrichedMutasi !== s.mutasi || enrichedSttb !== s.sttb || sanitizedDiterima !== s.diterimaDiKelas) {
-                  hasEnriched = true;
-                  return { ...s, fotoUrl: enrichedPhoto, mutasi: enrichedMutasi, sttb: enrichedSttb, diterimaDiKelas: sanitizedDiterima };
-                }
-              }
-              return { ...s, diterimaDiKelas: sanitizeDiterimaDiKelas(s.diterimaDiKelas) };
-            });
-
-            // If current was completely empty and not explicitly cleared, hydrate valid non-deleted records
-            if (current.length === 0 && !isCleared) {
-              const validIdb = idbStudents.filter(s => s && s.id && !deletedSet.has(s.id));
-              if (validIdb.length > 0) {
-                return validIdb.map(s => ({ ...s, diterimaDiKelas: sanitizeDiterimaDiKelas(s.diterimaDiKelas) }));
-              }
-            }
-
-            return hasEnriched ? merged : current;
+        const studentIdsToCheck = new Set<string>();
+        studentsRef.current.forEach(s => {
+          if (s?.id && !deletedSet.has(s.id)) studentIdsToCheck.add(s.id);
+        });
+        if (idbStudents && Array.isArray(idbStudents)) {
+          idbStudents.forEach(s => {
+            if (s?.id && !deletedSet.has(s.id)) studentIdsToCheck.add(s.id);
           });
         }
 
-        // Asynchronously hydrate full-fidelity teachers & staff (GTK) from IndexedDB
-        const idbTeachers = await idbGet<AdminUser[]>('admin_users');
-        const rawDelTeachers = localStorage.getItem(STORAGE_KEY_DELETED_TEACHERS);
-        const delTeacherSet = new Set<string>(rawDelTeachers ? JSON.parse(rawDelTeachers) : []);
+        // Fetch all dedicated locked student photos in parallel
+        const lockedStudentPhotos = new Map<string, string>();
+        await Promise.all(
+          Array.from(studentIdsToCheck).map(async (sid) => {
+            const photo = await getStudentPhotoFromIdb(sid);
+            if (photo && photo.startsWith('data:')) {
+              lockedStudentPhotos.set(sid, photo);
+            }
+          })
+        );
 
-        if (isMounted) {
-          // Check both general admin_users array and dedicated individual photo keys
-          setAdminUsers((current) => {
-            const validIdbTeachers = (idbTeachers && Array.isArray(idbTeachers))
-              ? idbTeachers.filter(t => t && t.id && !delTeacherSet.has(t.id))
-              : [];
+        setStudents((current) => {
+          const validIdbStudents = (idbStudents && Array.isArray(idbStudents))
+            ? idbStudents.filter(s => s && s.id && !deletedSet.has(s.id))
+            : [];
 
-            const idbMap = new Map(validIdbTeachers.map(t => [t.id, t]));
-            const currentIdSet = new Set(current.map(c => c.id));
-            const missingFromCurrent = validIdbTeachers.filter(t => !currentIdSet.has(t.id));
-
-            let hasEnriched = missingFromCurrent.length > 0;
-            const merged = current.map(c => {
-              if (delTeacherSet.has(c.id)) return c;
-              const fromIdb = idbMap.get(c.id);
-              if (fromIdb) {
-                const enrichedPhoto = (!c.fotoUrl && fromIdb.fotoUrl) ? fromIdb.fotoUrl : c.fotoUrl;
-                if (enrichedPhoto !== c.fotoUrl) {
-                  hasEnriched = true;
-                  return { ...c, fotoUrl: enrichedPhoto };
-                }
-              }
-              return c;
+          if (current.length === 0 && validIdbStudents.length > 0 && !isCleared) {
+            return validIdbStudents.map(s => {
+              const lockedPhoto = lockedStudentPhotos.get(s.id);
+              return {
+                ...s,
+                fotoUrl: (lockedPhoto && (!s.fotoUrl || !s.fotoUrl.startsWith('data:'))) ? lockedPhoto : s.fotoUrl,
+                diterimaDiKelas: sanitizeDiterimaDiKelas(s.diterimaDiKelas),
+              };
             });
-
-            if (hasEnriched) {
-              return [...missingFromCurrent, ...merged];
-            }
-            return current;
-          });
-
-          // Secondary pass: hydrate any missing photos from dedicated individual photo keys
-          for (const teacher of (adminUsers.length > 0 ? adminUsers : [])) {
-            if (!teacher.fotoUrl && !delTeacherSet.has(teacher.id)) {
-              getTeacherPhotoFromIdb(teacher.id).then(photo => {
-                if (photo && isMounted) {
-                  setAdminUsers(prev => prev.map(u => u.id === teacher.id && !u.fotoUrl ? { ...u, fotoUrl: photo } : u));
-                }
-              }).catch(() => {});
-            }
           }
-        }
-      } catch (err) {
-        console.warn('Hydration from IndexedDB notice:', err);
-      } finally {
-        hasHydratedTeachersRef.current = true;
+
+          const idbMap = new Map(validIdbStudents.map(s => [s.id, s]));
+          let hasEnriched = false;
+          const merged = current.map(s => {
+            if (deletedSet.has(s.id)) return s;
+            const fromIdb = idbMap.get(s.id);
+            const lockedPhoto = lockedStudentPhotos.get(s.id);
+
+            let enrichedPhoto = s.fotoUrl;
+            if ((!enrichedPhoto || !enrichedPhoto.startsWith('data:')) && lockedPhoto) {
+              enrichedPhoto = lockedPhoto;
+            } else if (!enrichedPhoto && fromIdb?.fotoUrl) {
+              enrichedPhoto = fromIdb.fotoUrl;
+            }
+
+            const enrichedMutasi = (s.mutasi?.fotoIjazah === '[IDB_STORED]' && fromIdb?.mutasi?.fotoIjazah)
+              ? { ...s.mutasi, fotoIjazah: fromIdb.mutasi.fotoIjazah }
+              : s.mutasi;
+            const enrichedSttb = (s.sttb?.fotoIjazah === '[IDB_STORED]' && fromIdb?.sttb?.fotoIjazah)
+              ? { ...s.sttb, fotoIjazah: fromIdb.sttb.fotoIjazah }
+              : s.sttb;
+            const sanitizedDiterima = sanitizeDiterimaDiKelas(s.diterimaDiKelas || fromIdb?.diterimaDiKelas);
+
+            if (enrichedPhoto !== s.fotoUrl || enrichedMutasi !== s.mutasi || enrichedSttb !== s.sttb || sanitizedDiterima !== s.diterimaDiKelas) {
+              hasEnriched = true;
+              return { ...s, fotoUrl: enrichedPhoto, mutasi: enrichedMutasi, sttb: enrichedSttb, diterimaDiKelas: sanitizedDiterima };
+            }
+            return s;
+          });
+
+          return hasEnriched ? merged : current;
+        });
       }
-    })();
-    return () => {
-      isMounted = false;
-    };
+
+      // Hydrate full-fidelity teachers & staff (GTK) from IndexedDB + dedicated photo keys
+      const idbTeachers = await idbGet<AdminUser[]>('admin_users');
+      const rawDelTeachers = localStorage.getItem(STORAGE_KEY_DELETED_TEACHERS);
+      const delTeacherSet = new Set<string>(rawDelTeachers ? JSON.parse(rawDelTeachers) : []);
+
+      const teacherIdsToCheck = new Set<string>();
+      adminUsersRef.current.forEach(t => {
+        if (t?.id && !delTeacherSet.has(t.id)) teacherIdsToCheck.add(t.id);
+      });
+      if (idbTeachers && Array.isArray(idbTeachers)) {
+        idbTeachers.forEach(t => {
+          if (t?.id && !delTeacherSet.has(t.id)) teacherIdsToCheck.add(t.id);
+        });
+      }
+
+      const lockedTeacherPhotos = new Map<string, string>();
+      await Promise.all(
+        Array.from(teacherIdsToCheck).map(async (tid) => {
+          const photo = await getTeacherPhotoFromIdb(tid);
+          if (photo && photo.startsWith('data:')) {
+            lockedTeacherPhotos.set(tid, photo);
+          }
+        })
+      );
+
+      setAdminUsers((current) => {
+        const validIdbTeachers = (idbTeachers && Array.isArray(idbTeachers))
+          ? idbTeachers.filter(t => t && t.id && !delTeacherSet.has(t.id))
+          : [];
+
+        const idbMap = new Map(validIdbTeachers.map(t => [t.id, t]));
+        const currentIdSet = new Set(current.map(c => c.id));
+        const missingFromCurrent = validIdbTeachers
+          .filter(t => !currentIdSet.has(t.id))
+          .map(t => {
+            const lockedPhoto = lockedTeacherPhotos.get(t.id);
+            return (lockedPhoto && (!t.fotoUrl || !t.fotoUrl.startsWith('data:')))
+              ? { ...t, fotoUrl: lockedPhoto }
+              : t;
+          });
+
+        let hasEnriched = missingFromCurrent.length > 0;
+        const merged = current.map(c => {
+          if (delTeacherSet.has(c.id)) return c;
+          const fromIdb = idbMap.get(c.id);
+          const lockedPhoto = lockedTeacherPhotos.get(c.id);
+
+          let enrichedPhoto = c.fotoUrl;
+          if ((!enrichedPhoto || !enrichedPhoto.startsWith('data:')) && lockedPhoto) {
+            enrichedPhoto = lockedPhoto;
+          } else if (!enrichedPhoto && fromIdb?.fotoUrl) {
+            enrichedPhoto = fromIdb.fotoUrl;
+          }
+
+          if (enrichedPhoto !== c.fotoUrl) {
+            hasEnriched = true;
+            return { ...c, fotoUrl: enrichedPhoto };
+          }
+          return c;
+        });
+
+        if (hasEnriched) {
+          return [...missingFromCurrent, ...merged];
+        }
+        return current;
+      });
+    } catch (err) {
+      console.warn('Hydration from IndexedDB notice:', err);
+    } finally {
+      hasHydratedStudentsRef.current = true;
+      hasHydratedTeachersRef.current = true;
+    }
   }, []);
+
+  // Asynchronously hydrate full-fidelity student & PTK records (including locked photos & scans) from IndexedDB on boot
+  useEffect(() => {
+    hydrateLockedPhotosFromVault();
+  }, [hydrateLockedPhotosFromVault]);
 
   // Load school profile
   const [schoolProfile, setSchoolProfile] = useState<SchoolProfile>(() => {
@@ -821,6 +884,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       return initialAdminUsers;
     }
   });
+  adminUsersRef.current = adminUsers;
 
   // Current Role: 'admin' | 'user' | 'umum'
   const [currentRole, setCurrentRoleState] = useState<UserRole>(() => {
@@ -886,6 +950,15 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   });
 
+  // Timestamp terakhir penyimpanan manual / sinkronisasi penuh
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEY_LAST_SAVED);
+    } catch {
+      return null;
+    }
+  });
+
   // Visitor analytics tracker
   const [visitorStats, setVisitorStats] = useState(() => {
     try {
@@ -926,8 +999,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     safeLocalStorageSet(STORAGE_KEY_DARK, JSON.stringify(darkMode));
   }, [darkMode]);
 
-  // Sync to local storage & IndexedDB resiliently (prevents QuotaExceededError!)
+  // Sync to local storage & IndexedDB resiliently ONLY after initial hydration so boot never overwrites locked photos!
   useEffect(() => {
+    if (!hasHydratedStudentsRef.current) return;
     persistStudentsResiliently(STORAGE_KEY_STUDENTS, students);
   }, [students]);
 
@@ -986,11 +1060,24 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   useEffect(() => {
     if (currentUser) {
-      safeLocalStorageSet(STORAGE_KEY_CURRENT_USER, JSON.stringify(currentUser));
+      // Store compact currentUser in localStorage (strip heavy base64 photo since it's locked in adminUsers/IDB)
+      const leanCurrentUser = (currentUser.fotoUrl && currentUser.fotoUrl.startsWith('data:'))
+        ? { ...currentUser, fotoUrl: '' }
+        : currentUser;
+      safeLocalStorageSet(STORAGE_KEY_CURRENT_USER, JSON.stringify(leanCurrentUser));
     } else {
       safeLocalStorageRemove(STORAGE_KEY_CURRENT_USER);
     }
   }, [currentUser]);
+
+  // Keep currentUser's locked photo synced with hydrated adminUsers
+  useEffect(() => {
+    if (!currentUser?.id) return;
+    const matched = adminUsers.find(u => u.id === currentUser.id);
+    if (matched && matched.fotoUrl && matched.fotoUrl !== currentUser.fotoUrl) {
+      setCurrentUser(prev => (prev && prev.id === matched.id ? { ...prev, fotoUrl: matched.fotoUrl } : prev));
+    }
+  }, [adminUsers, currentUser?.id, currentUser?.fotoUrl]);
 
   // Increment visitor on page load
   useEffect(() => {
@@ -1010,6 +1097,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const setCurrentRole = (role: UserRole) => {
     setCurrentRoleState(role);
+    hydrateLockedPhotosFromVault();
     logActivity('PENGATURAN', `Berganti peran aktif pengguna menjadi: ${role.toUpperCase()}`);
   };
 
@@ -1107,6 +1195,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       });
     }
 
+    // Ensure all locked student & PTK photos remain hydrated across account switch
+    hydrateLockedPhotosFromVault();
+
     const userName = targetUser?.nama || (targetRole === 'admin' ? 'Administrator' : targetRole === 'user' ? 'Guru' : 'Tamu / Umum');
     logActivity('PENGATURAN', `Pengguna berhasil login ke sistem sebagai [${targetRole.toUpperCase()}]: ${userName}`);
 
@@ -1118,6 +1209,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const logout = () => {
     setIsAuthenticated(false);
+    hydrateLockedPhotosFromVault();
     logActivity('PENGATURAN', `Pengguna keluar dari sistem (Logout)`);
   };
 
@@ -1128,7 +1220,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       terakhirLogin: 'Belum pernah',
     };
 
-    if (newUser.fotoUrl) {
+    if (newUser.fotoUrl && newUser.fotoUrl.startsWith('data:')) {
       saveTeacherPhotoToIdb(newUser.id, newUser.fotoUrl).catch(() => {});
     }
 
@@ -1151,12 +1243,18 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   };
 
   const updateAdminUser = (id: string, data: Partial<AdminUser>) => {
-    if (data.fotoUrl) {
-      saveTeacherPhotoToIdb(id, data.fotoUrl).catch(() => {});
+    const cleanData: Partial<AdminUser> = { ...data };
+    if (cleanData.fotoUrl && cleanData.fotoUrl.startsWith('data:')) {
+      saveTeacherPhotoToIdb(id, cleanData.fotoUrl).catch(() => {});
+    } else if ('fotoUrl' in cleanData && cleanData.fotoUrl === '') {
+      removeTeacherPhotoFromIdb(id).catch(() => {});
+    } else if ('fotoUrl' in cleanData && cleanData.fotoUrl === undefined) {
+      // Never accidentally wipe an existing locked photo with undefined during unrelated edits
+      delete cleanData.fotoUrl;
     }
 
     setAdminUsers(prev => {
-      const updated = prev.map(u => (u.id === id ? { ...u, ...data } : u));
+      const updated = prev.map(u => (u.id === id ? { ...u, ...cleanData } : u));
       persistTeachersResiliently(STORAGE_KEY_USERS, updated);
       return updated;
     });
@@ -1184,6 +1282,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
     } catch {}
 
+    removeTeacherPhotoFromIdb(id).catch(() => {});
     setAdminUsers(prev => {
       const updated = prev.filter(u => u.id !== id);
       persistTeachersResiliently(STORAGE_KEY_USERS, updated);
@@ -1445,7 +1544,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       });
 
       if (matched) {
-        safeLocalStorageSet(STORAGE_KEY_USERS, JSON.stringify(updatedUsers));
+        persistTeachersResiliently(STORAGE_KEY_USERS, updatedUsers);
         return updatedUsers;
       }
       return prevUsers;
@@ -1591,7 +1690,17 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       terakhirDiubahOleh: actor,
     };
 
-    setStudents(prev => [newStudent, ...prev]);
+    if (newStudent.fotoUrl && newStudent.fotoUrl.startsWith('data:')) {
+      saveStudentPhotoToIdb(newStudent.id, newStudent.fotoUrl).catch(() => {});
+    }
+
+    setStudents(prev => {
+      const updated = [newStudent, ...prev];
+      if (hasHydratedStudentsRef.current) {
+        persistStudentsResiliently(STORAGE_KEY_STUDENTS, updated);
+      }
+      return updated;
+    });
     try {
       const raw = localStorage.getItem(STORAGE_KEY_DELETED_STUDENTS);
       if (raw) {
@@ -1607,18 +1716,28 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   };
 
   const updateStudent = (id: string, data: Partial<Student>) => {
+    if (!id || typeof id !== 'string') return;
     const actor = getActiveUserDisplayName();
     const target = students.find(s => s.id === id);
     const studentName = data.namaLengkap || target?.namaLengkap || 'Siswa';
     const studentNis = data.noInduk || target?.noInduk || '';
 
-    setStudents(prev =>
-      prev.map(st => {
+    const cleanData: Partial<Student> = { ...data };
+    if (cleanData.fotoUrl && cleanData.fotoUrl.startsWith('data:')) {
+      saveStudentPhotoToIdb(id, cleanData.fotoUrl).catch(() => {});
+    } else if ('fotoUrl' in cleanData && cleanData.fotoUrl === '') {
+      removeStudentPhotoFromIdb(id).catch(() => {});
+    } else if ('fotoUrl' in cleanData && cleanData.fotoUrl === undefined) {
+      delete cleanData.fotoUrl;
+    }
+
+    setStudents(prev => {
+      const updatedList = prev.map(st => {
         if (st.id === id) {
           const updated = {
             ...st,
-            ...data,
-            diterimaDiKelas: data.diterimaDiKelas ? sanitizeDiterimaDiKelas(data.diterimaDiKelas) : sanitizeDiterimaDiKelas(st.diterimaDiKelas),
+            ...cleanData,
+            diterimaDiKelas: cleanData.diterimaDiKelas ? sanitizeDiterimaDiKelas(cleanData.diterimaDiKelas) : sanitizeDiterimaDiKelas(st.diterimaDiKelas),
             terakhirDiubahOleh: actor,
             updatedAt: new Date().toISOString(),
           };
@@ -1626,8 +1745,12 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           return updated;
         }
         return st;
-      })
-    );
+      });
+      if (hasHydratedStudentsRef.current) {
+        persistStudentsResiliently(STORAGE_KEY_STUDENTS, updatedList);
+      }
+      return updatedList;
+    });
     logActivity('EDIT', `Mengubah data buku induk siswa: ${studentName} (NIS: ${studentNis})`, id);
   };
 
@@ -1767,6 +1890,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       console.warn('Failed to record deleted student ID:', e);
     }
 
+    removeStudentPhotoFromIdb(id).catch(() => {});
     setStudents(updated);
     persistStudentsResiliently(STORAGE_KEY_STUDENTS, updated);
     deleteStudentFromSql(id).catch((err) => console.warn('SQL background delete student error:', err));
@@ -1790,6 +1914,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       console.warn('Failed to record bulk deleted student IDs:', e);
     }
 
+    ids.forEach(id => removeStudentPhotoFromIdb(id).catch(() => {}));
     setStudents(updated);
     persistStudentsResiliently(STORAGE_KEY_STUDENTS, updated);
     ids.forEach(id => deleteStudentFromSql(id).catch((err) => console.warn('SQL background delete bulk error:', err)));
@@ -2649,6 +2774,88 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return { success: false, count: 0 };
   };
 
+  const saveAllAppData = async (): Promise<{
+    success: boolean;
+    message: string;
+    savedAt: string;
+    targets: string[];
+  }> => {
+    const savedAt = new Date().toISOString();
+    const targets: string[] = [];
+
+    try {
+      // 1. Simpan seluruh state pokok ke localStorage & IndexedDB (termasuk kunci foto profil siswa & PTK)
+      const leanLogs = activityLogs.slice(0, 50);
+      safeLocalStorageSet(STORAGE_KEY_SCHOOL, JSON.stringify(schoolProfile));
+      safeLocalStorageSet(STORAGE_KEY_LOGS, JSON.stringify(leanLogs));
+      safeLocalStorageSet(STORAGE_KEY_PERMISSIONS, JSON.stringify(rolePermissions));
+      safeLocalStorageSet(STORAGE_KEY_SECURITY, JSON.stringify(securitySettings));
+      safeLocalStorageSet(STORAGE_KEY_ROLE, currentRole);
+      safeLocalStorageSet(STORAGE_KEY_DARK, JSON.stringify(darkMode));
+      if (currentUser) {
+        const leanCurrentUser =
+          currentUser.fotoUrl && currentUser.fotoUrl.startsWith('data:')
+            ? { ...currentUser, fotoUrl: '' }
+            : currentUser;
+        safeLocalStorageSet(STORAGE_KEY_CURRENT_USER, JSON.stringify(leanCurrentUser));
+      }
+
+      await Promise.all([
+        persistStudentsResiliently(STORAGE_KEY_STUDENTS, students),
+        persistTeachersResiliently(STORAGE_KEY_USERS, adminUsers),
+        idbSet('school_profile', schoolProfile),
+        idbSet('activity_logs', activityLogs),
+      ]);
+      targets.push('Penyimpanan Lokal & IndexedDB');
+
+      // 2. Sinkronisasi ke Cloud SQL jika tersedia
+      try {
+        const sqlRes = await syncAllToSql(students, schoolProfile, activityLogs);
+        if (sqlRes.success) {
+          setIsSqlConnected(true);
+          targets.push('Cloud SQL');
+        }
+      } catch {
+        // Cloud SQL bersifat opsional jika belum dikonfigurasi
+      }
+
+      // 3. Sinkronisasi ke Firebase Firestore jika pengguna login Google Firebase
+      try {
+        const fsRes = await syncAppDataToFirestore({
+          students,
+          schoolProfile,
+          activityLogs,
+        });
+        if (fsRes.synced) {
+          targets.push('Firebase Firestore');
+        }
+      } catch (fsErr) {
+        console.warn('Firestore sync notice:', fsErr);
+      }
+
+      safeLocalStorageSet(STORAGE_KEY_LAST_SAVED, savedAt);
+      setLastSavedAt(savedAt);
+      logActivity(
+        'PENGATURAN',
+        `Menyimpan seluruh perubahan data aplikasi (${students.length} siswa, ${adminUsers.length} GTK, profil sekolah, & pengaturan)`
+      );
+
+      return {
+        success: true,
+        savedAt,
+        targets,
+        message: `Semua perubahan data aplikasi berhasil disimpan (${students.length} siswa, ${adminUsers.length} GTK, profil sekolah, & pengaturan).`,
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        savedAt,
+        targets,
+        message: err?.message || 'Gagal menyimpan perubahan data aplikasi.',
+      };
+    }
+  };
+
   return (
     <SchoolContext.Provider
       value={{
@@ -2714,6 +2921,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         isSqlConnected,
         syncToSqlDatabase,
         fetchFromSqlDatabase,
+        lastSavedAt,
+        saveAllAppData,
       }}
     >
       {children}

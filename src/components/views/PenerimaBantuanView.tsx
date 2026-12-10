@@ -37,13 +37,17 @@ import {
 import * as XLSX from 'xlsx';
 import { useSchool } from '../../context/SchoolContext';
 import { Student, Gender, JenisBantuan, BantuanRecord } from '../../types';
-import { cn, formatIndonesianDate, formatCurrencyIDR } from '../../lib/utils';
+import { cn, formatIndonesianDate, formatCurrencyIDR, getFlexibleDateTimestamp, getAcademicYearFromDate } from '../../lib/utils';
 import { KopSuratHeader } from '../layout/KopSuratHeader';
 import { RingkasanStatistikBantuan } from '../analytics/RingkasanStatistikBantuan';
 import { RingkasanAkumulasiBantuan, parseNominalToNumber } from '../analytics/RingkasanAkumulasiBantuan';
 import { 
   projectStudentsForAcademicYear, 
   ProjectedStudent,
+  BantuanEligibleStudent,
+  getEligibleStudentsForBantuanInTP,
+  getMutasiExitInfo,
+  getAcademicYearStart,
   isKelas1Sampai6, 
   getTingkatKelasNumber 
 } from '../../utils/academicYearHelper';
@@ -93,7 +97,7 @@ export const PenerimaBantuanView: React.FC<PenerimaBantuanViewProps> = ({
   // Selected Student for "Tambahkan Bantuan" & Riwayat
   const [selectedStudentForBantuanId, setSelectedStudentForBantuanId] = useState<string>('');
   const [studentSearchInModal, setStudentSearchInModal] = useState<string>('');
-  const [modalNotification, setModalNotification] = useState<string | null>(null);
+  const [modalNotification, setModalNotification] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
   // Form state for adding new assistance
   const [formJenis, setFormJenis] = useState<string>('Penerima PIP');
@@ -183,21 +187,48 @@ export const PenerimaBantuanView: React.FC<PenerimaBantuanViewProps> = ({
     return records;
   };
 
+  // Daftar seluruh Tahun Pelajaran yang tersedia (profil sekolah + riwayat masuk/keluar/bantuan siswa)
+  const availableModalTPList = useMemo(() => {
+    const tpSet = new Set<string>(
+      schoolProfile?.daftarTahunPelajaran && schoolProfile.daftarTahunPelajaran.length > 0
+        ? schoolProfile.daftarTahunPelajaran
+        : ['2023/2024', '2024/2025', '2025/2026', '2026/2027', '2027/2028']
+    );
+    if (activeTP) tpSet.add(activeTP);
+
+    students.forEach(s => {
+      const admTP = getAcademicYearFromDate(s.tanggalDiterima);
+      if (admTP && /^\d{4}\/\d{4}$/.test(admTP)) tpSet.add(admTP);
+      if (s.tahunMasuk && /^\d{4}$/.test(s.tahunMasuk.trim())) {
+        const y = parseInt(s.tahunMasuk.trim(), 10);
+        tpSet.add(`${y}/${y + 1}`);
+      }
+      const { exitTP } = getMutasiExitInfo(s);
+      if (exitTP && /^\d{4}\/\d{4}$/.test(exitTP)) tpSet.add(exitTP);
+      s.riwayatBantuan?.forEach(r => {
+        if (r.tahunPelajaran && /^\d{4}\/\d{4}$/.test(r.tahunPelajaran)) {
+          tpSet.add(r.tahunPelajaran);
+        }
+      });
+    });
+
+    return Array.from(tpSet).sort((a, b) => getAcademicYearStart(a) - getAcademicYearStart(b));
+  }, [schoolProfile?.daftarTahunPelajaran, activeTP, students]);
+
   // Proyeksi siswa untuk Tahun Pelajaran terpilih di tampilan utama (mengikuti alur naik/turun rombel & alumni)
   const projectedStudentsInTP = useMemo(() => {
     return projectStudentsForAcademicYear(students, currentWorkingTP, '2026/2027');
   }, [students, currentWorkingTP]);
 
-  // Siswa yang berstatus AKTIF pada Tahun Pelajaran terpilih (termasuk alumni yang waktu tahun tersebut masih aktif)
-  const activeStudentsInSelectedTP = useMemo(() => {
-    return projectedStudentsInTP.filter(s => s.status === 'Aktif' && isKelas1Sampai6(s.kelasSekarang));
-  }, [projectedStudentsInTP]);
+  // Siswa yang berstatus AKTIF pada Tahun Pelajaran terpilih (termasuk alumni & siswa mutasi sebelum tanggal keluar)
+  const activeStudentsInSelectedTP = useMemo<BantuanEligibleStudent[]>(() => {
+    return getEligibleStudentsForBantuanInTP(students, currentWorkingTP, '2026/2027');
+  }, [students, currentWorkingTP]);
 
-  // Siswa aktif untuk modal Tambahkan Bantuan (dinamis mengikuti pilihan formTahunPelajaran)
-  const modalActiveStudents = useMemo(() => {
+  // Siswa aktif untuk modal Tambahkan Bantuan (dinamis mengikuti pilihan formTahunPelajaran, mencakup siswa mutasi sebelum tanggal keluar)
+  const modalActiveStudents = useMemo<BantuanEligibleStudent[]>(() => {
     const targetTP = formTahunPelajaran || currentWorkingTP;
-    const projected = projectStudentsForAcademicYear(students, targetTP, '2026/2027');
-    return projected.filter(s => s.status === 'Aktif' && isKelas1Sampai6(s.kelasSekarang));
+    return getEligibleStudentsForBantuanInTP(students, targetTP, '2026/2027');
   }, [students, formTahunPelajaran, currentWorkingTP]);
 
   // Siswa aktif acuan (kompatibilitas dengan nama variabel sebelumnya)
@@ -389,15 +420,27 @@ export const PenerimaBantuanView: React.FC<PenerimaBantuanViewProps> = ({
 
   // Handler: Buka Menu "Tambahkan Bantuan" & Riwayat
   const handleOpenAddBantuan = (studentId?: string | null) => {
-    const targetTP = currentWorkingTP;
-    const projected = projectStudentsForAcademicYear(students, targetTP, '2026/2027');
-    const activeInTP = projected.filter(s => s.status === 'Aktif' && isKelas1Sampai6(s.kelasSekarang));
+    let targetTP = currentWorkingTP;
 
     if (studentId) {
+      const targetStudent = students.find(s => s.id === studentId);
+      if (targetStudent && selectedTP === 'ALL') {
+        const inDefaultTP = getEligibleStudentsForBantuanInTP(students, targetTP, '2026/2027').some(s => s.id === studentId);
+        if (!inDefaultTP) {
+          const { exitTP } = getMutasiExitInfo(targetStudent);
+          const firstAidTP = targetStudent.riwayatBantuan?.[0]?.tahunPelajaran;
+          if (firstAidTP) targetTP = firstAidTP;
+          else if (exitTP) targetTP = exitTP;
+        }
+      }
       setSelectedStudentForBantuanId(studentId);
-    } else if (activeInTP.length > 0) {
-      setSelectedStudentForBantuanId(activeInTP[0].id);
+    } else {
+      const activeInTP = getEligibleStudentsForBantuanInTP(students, targetTP, '2026/2027');
+      if (activeInTP.length > 0) {
+        setSelectedStudentForBantuanId(activeInTP[0].id);
+      }
     }
+
     setStudentSearchInModal('');
     setFormJenis('Penerima PIP');
     setFormBantuanLainnya('');
@@ -415,11 +458,24 @@ export const PenerimaBantuanView: React.FC<PenerimaBantuanViewProps> = ({
   const handleSaveNewBantuan = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedStudentForBantuanId) {
-      alert('Pilih siswa aktif terlebih dahulu.');
+      setModalNotification({ text: 'Pilih siswa terlebih dahulu.', type: 'error' });
       return;
     }
     const targetStudent = students.find(s => s.id === selectedStudentForBantuanId);
     if (!targetStudent) return;
+
+    // Validasi khusus siswa mutasi keluar: tanggal penerimaan bantuan harus sebelum tanggal keluar
+    const { isMutasiKeluar, exitDateStr, exitDateTs } = getMutasiExitInfo(targetStudent);
+    if (isMutasiKeluar && exitDateTs > 0 && formTanggalMenerima) {
+      const aidTs = getFlexibleDateTimestamp(formTanggalMenerima);
+      if (aidTs > 0 && aidTs >= exitDateTs) {
+        setModalNotification({
+          text: `Tanggal penerimaan bantuan (${formatIndonesianDate(formTanggalMenerima)}) tidak boleh pada atau sesudah tanggal siswa mutasi keluar (${formatIndonesianDate(exitDateStr)}). Silakan pilih tanggal sebelum siswa keluar.`,
+          type: 'error',
+        });
+        return;
+      }
+    }
 
     const newRecord: BantuanRecord = {
       id: `btn-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
@@ -451,10 +507,13 @@ export const PenerimaBantuanView: React.FC<PenerimaBantuanViewProps> = ({
     });
 
     logActivity('EDIT', `Menambahkan riwayat bantuan ${formJenis} (${formTahap}) untuk ${targetStudent.namaLengkap} di TP ${formTahunPelajaran}`);
-    setModalNotification(`Bantuan ${formJenis} (${formTahap}) berhasil ditambahkan ke riwayat ${targetStudent.namaLengkap}!`);
+    setModalNotification({
+      text: `Bantuan ${formJenis} (${formTahap}) berhasil ditambahkan ke riwayat ${targetStudent.namaLengkap}!`,
+      type: 'success',
+    });
     setTimeout(() => {
       setModalNotification(null);
-    }, 4000);
+    }, 4500);
 
     // Reset keterangan agar siap jika ingin menambah bantuan berikutnya
     setFormKeterangan('');
@@ -481,7 +540,10 @@ export const PenerimaBantuanView: React.FC<PenerimaBantuanViewProps> = ({
     });
 
     logActivity('EDIT', `Menghapus salah satu catatan bantuan dari riwayat ${targetStudent.namaLengkap}`);
-    setModalNotification('Catatan bantuan berhasil dihapus dari riwayat siswa.');
+    setModalNotification({
+      text: 'Catatan bantuan berhasil dihapus dari riwayat siswa.',
+      type: 'success',
+    });
     setTimeout(() => {
       setModalNotification(null);
     }, 3000);
@@ -650,7 +712,7 @@ export const PenerimaBantuanView: React.FC<PenerimaBantuanViewProps> = ({
               <option value={activeTP}>
                 TP {activeTP} (Tahun Aktif) — {students.filter(s => getStudentBantuanRecords(s, activeTP).length > 0).length} Siswa
               </option>
-              {(schoolProfile?.daftarTahunPelajaran || ['2023/2024', '2024/2025', '2025/2026', '2026/2027', '2027/2028'])
+              {availableModalTPList
                 .filter(tp => tp !== activeTP)
                 .map(tp => {
                   const countInTP = students.filter(s => getStudentBantuanRecords(s, tp).length > 0).length;
@@ -1055,6 +1117,10 @@ export const PenerimaBantuanView: React.FC<PenerimaBantuanViewProps> = ({
                       <td className="py-3 px-3.5 font-bold text-blue-700 dark:text-blue-400">
                         {(() => {
                           if (selectedTP !== 'ALL') {
+                            const eligible = activeStudentsInSelectedTP.find(p => p.id === s.id);
+                            if (eligible) {
+                              return eligible.kelasSekarang;
+                            }
                             const projected = projectedStudentsInTP.find(p => p.id === s.id);
                             if (projected && projected.status === 'Aktif') {
                               return projected.kelasSekarang;
@@ -1194,7 +1260,7 @@ export const PenerimaBantuanView: React.FC<PenerimaBantuanViewProps> = ({
                     </span>
                   </h3>
                   <p className="text-[11px] text-blue-100 font-medium">
-                    Kelola riwayat penerimaan bantuan siswa aktif pada Tahun Pelajaran terpilih (termasuk siswa alumni yang pada tahun tersebut masih berstatus aktif)
+                    Kelola riwayat penerimaan bantuan siswa pada Tahun Pelajaran terpilih (termasuk alumni & siswa mutasi sebelum tanggal keluar saat masih aktif)
                   </p>
                 </div>
               </div>
@@ -1209,17 +1275,28 @@ export const PenerimaBantuanView: React.FC<PenerimaBantuanViewProps> = ({
 
             {/* Body Modal Scrollable */}
             <div className="p-5 md:p-6 overflow-y-auto space-y-6">
-              {/* Notifikasi Flash Sukses/Info */}
+              {/* Notifikasi Flash Sukses/Error/Info */}
               {modalNotification && (
-                <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs font-bold flex items-center justify-between gap-2 animate-in fade-in">
+                <div
+                  className={cn(
+                    "p-3 rounded-xl border text-xs font-bold flex items-center justify-between gap-2 animate-in fade-in",
+                    modalNotification.type === 'error'
+                      ? "bg-rose-50 dark:bg-rose-950/50 border-rose-300 dark:border-rose-800 text-rose-800 dark:text-rose-200"
+                      : "bg-emerald-50 dark:bg-emerald-950/50 border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200"
+                  )}
+                >
                   <div className="flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>{modalNotification}</span>
+                    {modalNotification.type === 'error' ? (
+                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                    ) : (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    )}
+                    <span>{modalNotification.text}</span>
                   </div>
                   <button
                     type="button"
                     onClick={() => setModalNotification(null)}
-                    className="text-xs text-emerald-700 hover:text-emerald-900 cursor-pointer"
+                    className="text-xs opacity-75 hover:opacity-100 cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -1233,9 +1310,17 @@ export const PenerimaBantuanView: React.FC<PenerimaBantuanViewProps> = ({
                   projectedStudentsInTP.find(s => s.id === selectedStudentForBantuanId) ||
                   students.find(s => s.id === selectedStudentForBantuanId);
                 const activeRecords = targetStudent ? getStudentBantuanRecords(targetStudent, modalTargetTP) : [];
+                const allYearRecords = targetStudent ? getStudentBantuanRecords(targetStudent, 'ALL') : [];
+                const allYearCountsByTP = allYearRecords.reduce<Record<string, number>>((acc, rec) => {
+                  const tpKey = rec.tahunPelajaran || modalTargetTP;
+                  acc[tpKey] = (acc[tpKey] || 0) + 1;
+                  return acc;
+                }, {});
                 const rawStudent = targetStudent ? students.find(s => s.id === targetStudent.id) : null;
                 const isAlumniInBase = rawStudent && (rawStudent.status === 'Lulus' || rawStudent.sttb?.lulusTahun);
                 const alumniYear = rawStudent?.sttb?.lulusTahun || (rawStudent?.kelasSekarang?.match(/\b(20\d{2})\b/)?.[1] || '2026');
+                const mutasiInfo = rawStudent ? getMutasiExitInfo(rawStudent) : null;
+                const isMutasiInBase = Boolean(mutasiInfo?.isMutasiKeluar);
 
                 return (
                   <>
@@ -1243,7 +1328,7 @@ export const PenerimaBantuanView: React.FC<PenerimaBantuanViewProps> = ({
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                         <label className="text-xs font-black text-slate-800 dark:text-slate-200 uppercase tracking-wider flex items-center gap-1.5">
                           <Users className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-                          <span>Pilih Siswa Aktif Penerima Bantuan (TP {modalTargetTP})</span>
+                          <span>Pilih Siswa Penerima Bantuan (TP {modalTargetTP})</span>
                           <span className="text-rose-500">*</span>
                         </label>
                         <div className="relative w-full sm:w-64">
@@ -1275,10 +1360,15 @@ export const PenerimaBantuanView: React.FC<PenerimaBantuanViewProps> = ({
                             const orig = students.find(o => o.id === s.id);
                             const isOrigAlumni = orig && (orig.status === 'Lulus' || orig.sttb?.lulusTahun);
                             const origAlumniYear = orig?.sttb?.lulusTahun || (orig?.kelasSekarang?.match(/\b(20\d{2})\b/)?.[1] || '2026');
+                            const mutasiTag = s.isMutasiStudent
+                              ? s.exitDateStr
+                                ? `[Mutasi Keluar: ${formatIndonesianDate(s.exitDateStr)} — Aktif s/d sebelum keluar]`
+                                : `[Mutasi TP ${s.exitTP || modalTargetTP}]`
+                              : '';
 
                             return (
                               <option key={s.id} value={s.id}>
-                                {s.namaLengkap} — {s.kelasSekarang} (NIS: {s.noInduk}) {isOrigAlumni ? `[Alumni ${origAlumniYear}]` : ''} {recCount > 0 ? `[${recCount} Bantuan di TP ${modalTargetTP}]` : ''}
+                                {s.namaLengkap} — {s.kelasSekarang} (NIS: {s.noInduk}) {isOrigAlumni ? `[Alumni ${origAlumniYear}] ` : ''}{mutasiTag} {recCount > 0 ? `[${recCount} Bantuan di TP ${modalTargetTP}]` : ''}
                               </option>
                             );
                           })}
@@ -1289,7 +1379,7 @@ export const PenerimaBantuanView: React.FC<PenerimaBantuanViewProps> = ({
                           Menampilkan <strong>{modalActiveStudents.length} siswa aktif</strong> pada Tahun Pelajaran <strong>{modalTargetTP}</strong>
                         </span>
                         <span className="text-[10px] text-emerald-700 dark:text-emerald-400 font-bold bg-emerald-50 dark:bg-emerald-950 px-2 py-0.5 rounded-md border border-emerald-200 dark:border-emerald-800">
-                          ✓ Otomatis menyertakan siswa alumni yang pada TP {modalTargetTP} masih berstatus aktif
+                          ✓ Menyertakan siswa alumni & siswa mutasi sebelum tanggal keluar (semua TP saat masih aktif)
                         </span>
                       </div>
 
@@ -1321,13 +1411,25 @@ export const PenerimaBantuanView: React.FC<PenerimaBantuanViewProps> = ({
                                     Alumni Tahun {alumniYear} (Aktif di {targetStudent.kelasSekarang} pada TP {modalTargetTP})
                                   </span>
                                 )}
+                                {isMutasiInBase && (
+                                  <span className="text-[10px] font-extrabold px-2 py-0.2 rounded-full bg-orange-100 text-orange-900 dark:bg-orange-950 dark:text-orange-300 border border-orange-300 dark:border-orange-700">
+                                    Mutasi Keluar {mutasiInfo?.exitDateStr ? `(${formatIndonesianDate(mutasiInfo.exitDateStr)})` : ''} • Aktif di {targetStudent.kelasSekarang} sebelum keluar
+                                  </span>
+                                )}
                               </div>
-                              <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono flex items-center gap-2 mt-0.5">
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono flex flex-wrap items-center gap-2 mt-0.5">
                                 <span>NIS: {targetStudent.noInduk}</span>
                                 <span>•</span>
                                 <span>NISN: {targetStudent.nisn || '-'}</span>
                                 <span>•</span>
-                                <span>Status TP {modalTargetTP}: <strong className="text-emerald-600">Aktif</strong></span>
+                                <span>
+                                  Status TP {modalTargetTP}:{' '}
+                                  <strong className="text-emerald-600">
+                                    {isMutasiInBase && mutasiInfo?.exitDateStr
+                                      ? `Aktif s/d sebelum ${formatIndonesianDate(mutasiInfo.exitDateStr)}`
+                                      : 'Aktif'}
+                                  </strong>
+                                </span>
                               </div>
                             </div>
                           </div>
@@ -1361,6 +1463,29 @@ export const PenerimaBantuanView: React.FC<PenerimaBantuanViewProps> = ({
                           Memuat riwayat bantuan yang diterima siswa di tahun ajaran {modalTargetTP}
                         </span>
                       </div>
+
+                      {Object.keys(allYearCountsByTP).length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <span className="text-slate-500 dark:text-slate-400 font-bold">Riwayat semua TP:</span>
+                          {Object.entries(allYearCountsByTP)
+                            .sort(([tpA], [tpB]) => getAcademicYearStart(tpA) - getAcademicYearStart(tpB))
+                            .map(([tpKey, count]) => (
+                              <button
+                                key={tpKey}
+                                type="button"
+                                onClick={() => setFormTahunPelajaran(tpKey)}
+                                className={cn(
+                                  "px-2 py-0.5 rounded-md font-bold border transition-colors cursor-pointer",
+                                  tpKey === modalTargetTP
+                                    ? "bg-indigo-600 text-white border-indigo-600"
+                                    : "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-indigo-50 dark:hover:bg-indigo-950/40"
+                                )}
+                              >
+                                TP {tpKey} ({count})
+                              </button>
+                            ))}
+                        </div>
+                      )}
 
                       {activeRecords.length === 0 ? (
                         <div className="p-5 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800/30 text-center text-slate-500">
@@ -1523,15 +1648,14 @@ export const PenerimaBantuanView: React.FC<PenerimaBantuanViewProps> = ({
                       onChange={(e) => {
                         const newTP = e.target.value;
                         setFormTahunPelajaran(newTP);
-                        const newProjected = projectStudentsForAcademicYear(students, newTP, '2026/2027');
-                        const newActive = newProjected.filter(s => s.status === 'Aktif' && isKelas1Sampai6(s.kelasSekarang));
+                        const newActive = getEligibleStudentsForBantuanInTP(students, newTP, '2026/2027');
                         if (newActive.length > 0 && !newActive.some(s => s.id === selectedStudentForBantuanId)) {
                           setSelectedStudentForBantuanId(newActive[0].id);
                         }
                       }}
                       className="w-full px-3 py-2 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 cursor-pointer"
                     >
-                      {(schoolProfile?.daftarTahunPelajaran || ['2023/2024', '2024/2025', '2025/2026', '2026/2027', '2027/2028']).map(tp => (
+                      {availableModalTPList.map(tp => (
                         <option key={tp} value={tp}>TP {tp} {tp === activeTP ? '(Aktif Sekolah)' : ''}</option>
                       ))}
                     </select>
@@ -1564,17 +1688,41 @@ export const PenerimaBantuanView: React.FC<PenerimaBantuanViewProps> = ({
                   </div>
 
                   {/* Tanggal Menerima */}
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Tanggal Penerimaan
-                    </label>
-                    <input
-                      type="date"
-                      value={formTanggalMenerima}
-                      onChange={(e) => setFormTanggalMenerima(e.target.value)}
-                      className="w-full px-3 py-2 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 cursor-pointer"
-                    />
-                  </div>
+                  {(() => {
+                    const selectedRaw = students.find(s => s.id === selectedStudentForBantuanId);
+                    const exitInfo = selectedRaw ? getMutasiExitInfo(selectedRaw) : null;
+                    const aidTs = getFlexibleDateTimestamp(formTanggalMenerima);
+                    const isAfterExit = Boolean(exitInfo?.isMutasiKeluar && exitInfo.exitDateTs > 0 && aidTs > 0 && aidTs >= exitInfo.exitDateTs);
+
+                    return (
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                          Tanggal Penerimaan
+                        </label>
+                        <input
+                          type="date"
+                          value={formTanggalMenerima}
+                          onChange={(e) => setFormTanggalMenerima(e.target.value)}
+                          className={cn(
+                            "w-full px-3 py-2 text-xs font-bold rounded-lg border bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 cursor-pointer",
+                            isAfterExit
+                              ? "border-rose-400 dark:border-rose-600 ring-1 ring-rose-400"
+                              : "border-slate-300 dark:border-slate-600"
+                          )}
+                        />
+                        {exitInfo?.isMutasiKeluar && exitInfo.exitDateStr && (
+                          <p className={cn(
+                            "text-[10px] mt-1 font-semibold leading-tight",
+                            isAfterExit ? "text-rose-600 dark:text-rose-400" : "text-amber-700 dark:text-amber-400"
+                          )}>
+                            {isAfterExit
+                              ? `Tanggal harus sebelum tgl mutasi keluar (${formatIndonesianDate(exitInfo.exitDateStr)}).`
+                              : `Siswa mutasi keluar ${formatIndonesianDate(exitInfo.exitDateStr)} (isi tgl sebelum keluar).`}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {/* Status Pencairan */}
                   <div>

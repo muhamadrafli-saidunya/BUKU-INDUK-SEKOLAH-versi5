@@ -287,9 +287,9 @@ export const SuratPindahDocument: React.FC<SuratPindahDocumentProps> = ({
           Setelah anak tersebut di terima, mohon isian dibawah ini dikembalikan
         </p>
 
-        <div className="flex flex-col sm:flex-row justify-between items-end gap-4 pt-1">
+        <div className="flex flex-col gap-3 pt-1">
           {/* Form Isian Balasan */}
-          <div className="flex-1 min-w-0 w-full sm:w-auto">
+          <div className="w-full min-w-0">
             <table className="border-collapse w-full text-[9pt]">
               <tbody>
                 <tr>
@@ -341,10 +341,10 @@ export const SuratPindahDocument: React.FC<SuratPindahDocumentProps> = ({
             </table>
           </div>
 
-          {/* Tanda Tangan Sekolah Penerima (Diturunkan ke bawah dan lurus sejajar dengan penandatanganan di atas) */}
-          <div className="w-64 text-center shrink-0 flex flex-col justify-end pt-10 sm:pt-12 pb-0.5">
+          {/* Tanda Tangan Sekolah Penerima (Pojok kanan bawah tepat di bawah isian formulir) */}
+          <div className="self-end w-64 text-center shrink-0 flex flex-col items-center pt-2 pb-0.5">
             <div className="text-[10pt] font-medium">Kepala Sekolah</div>
-            <div className="h-20" />
+            <div className="h-24" />
             <div className="border-b border-dotted border-black w-4/5 mx-auto" />
           </div>
         </div>
