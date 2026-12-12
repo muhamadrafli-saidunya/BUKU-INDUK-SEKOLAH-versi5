@@ -38,6 +38,7 @@ import { TutWuriHandayaniSDLogo } from '../../utils/logoHelper';
 import { EditLogoModal } from '../modals/EditLogoModal';
 import { 
   isStudentMutasiMasuk,
+  isAlumniStudent,
   projectStudentsForAcademicYear,
   calculateMonthlyPeriodicStats
 } from '../../utils/academicYearHelper';
@@ -56,6 +57,7 @@ export type ActiveTab =
   | 'print-blank-buku-induk'
   | 'raport'
   | 'mutasi'
+  | 'alumni'
   | 'sttb'
   | 'kartu-pelajar'
   | 'public-verify'
@@ -122,6 +124,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const teacherCount = adminUsers.filter(isTeacherActive).length;
   const mutatedCount = students.filter(s => s.mutasi || s.status === 'Mutasi Keluar').length;
   const incomingMutatedCount = students.filter(isStudentMutasiMasuk).length;
+  const alumniCount = students.filter(isAlumniStudent).length;
 
   const bantuanCount = students.filter(s => {
     const isRecipient = Boolean(
@@ -183,6 +186,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
       icon: UserMinus,
       badge: (mutatedCount + incomingMutatedCount) > 0 ? (mutatedCount + incomingMutatedCount) : undefined,
       badgeColor: 'bg-orange-100 text-orange-800 dark:bg-orange-900/60 dark:text-orange-200',
+      roles: ['admin', 'user', 'umum'],
+      category: 'MENU UTAMA',
+    },
+    {
+      id: 'alumni',
+      label: 'Alumni/Tamatan',
+      icon: Award,
+      badge: alumniCount > 0 ? alumniCount : undefined,
+      badgeColor: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/60 dark:text-indigo-200',
       roles: ['admin', 'user', 'umum'],
       category: 'MENU UTAMA',
     },

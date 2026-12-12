@@ -21,6 +21,7 @@ import { AdminSettingsView } from './components/views/AdminSettingsView';
 import { PublicVerifyView } from './components/views/PublicVerifyView';
 import { LoginView } from './components/views/LoginView';
 import { PenerimaBantuanView } from './components/views/PenerimaBantuanView';
+import { AlumniView } from './components/views/AlumniView';
 
 
 // Modals
@@ -401,6 +402,17 @@ const MainAppContent: React.FC = () => {
                 onEditStudent={handleOpenEditModal}
                 onOpenAddModal={handleOpenAddModal}
                 onBack={() => setActiveTab('reports')}
+                setActiveTab={setActiveTab}
+              />
+            )}
+
+            {activeTab === 'alumni' && (
+              <AlumniView
+                onSelectStudentDetail={handleSelectStudentDetail}
+                onEditStudent={handleOpenEditModal}
+                onOpenSTTBModal={handleOpenSTTB}
+                onPrintBukuInduk={handleDirectPrintBukuInduk}
+                onBack={() => setActiveTab('dashboard')}
                 setActiveTab={setActiveTab}
               />
             )}

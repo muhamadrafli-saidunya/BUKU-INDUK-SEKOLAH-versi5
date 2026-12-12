@@ -909,3 +909,51 @@ export function calculateMonthlyPeriodicStats(
 
   return { academicMonths, periodicMonthlyStats, runningMonth, runningMonthData };
 }
+
+/**
+ * Mengambil tahun tamat / kelulusan siswa (misal "2024", "2026") dari data STTB, kelas, atau field tahunLulus.
+ * Mengembalikan null bila tahun kelulusan belum tercatat.
+ */
+export function getStudentGraduationYear(student: Student): string | null {
+  if (student.sttb?.lulusTahun && student.sttb.lulusTahun.trim()) {
+    const m = student.sttb.lulusTahun.trim().match(/\b(19|20)\d{2}\b/);
+    if (m) return m[0];
+    return student.sttb.lulusTahun.trim();
+  }
+  if (student.sttb?.tanggalKelulusan) {
+    const m = student.sttb.tanggalKelulusan.match(/\b(19|20)\d{2}\b/);
+    if (m) return m[0];
+  }
+  if (student.kelasSekarang && /\b(alumni|lulus|tamat|tamatan)\b/i.test(student.kelasSekarang)) {
+    const m = student.kelasSekarang.match(/\b(19|20)\d{2}\b/);
+    if (m) return m[0];
+  }
+  if ((student as any).tahunLulus) {
+    const m = String((student as any).tahunLulus).match(/\b(19|20)\d{2}\b/);
+    if (m) return m[0];
+  }
+  return null;
+}
+
+/**
+ * Menentukan apakah peserta didik termasuk daftar Alumni / Tamatan sekolah.
+ */
+export function isAlumniStudent(student: Student): boolean {
+  const statusIsLulus = student.status === 'Lulus';
+  const classIsAlumni = Boolean(
+    student.kelasSekarang && /\b(alumni|lulus|tamat|tamatan)\b/i.test(student.kelasSekarang)
+  );
+  const hasSttb = Boolean(
+    student.sttb?.lulusTahun ||
+    student.sttb?.tanggalKelulusan ||
+    student.sttb?.noIjazah ||
+    student.sttb?.noSkhu ||
+    student.noSeriIjazah
+  );
+  if (statusIsLulus || classIsAlumni) return true;
+  if (hasSttb && student.status !== 'Mutasi Keluar' && student.status !== 'Drop Out' && student.status !== 'Meninggal') {
+    return true;
+  }
+  return false;
+}
+

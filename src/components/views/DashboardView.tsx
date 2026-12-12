@@ -58,7 +58,8 @@ import {
   projectStudentsForAcademicYear, 
   isKelas1Sampai6, 
   getTingkatKelasNumber,
-  calculateMonthlyPeriodicStats 
+  calculateMonthlyPeriodicStats,
+  isAlumniStudent
 } from '../../utils/academicYearHelper';
 import { isTeacherActive } from '../../utils/excelTeacherHelper';
 
@@ -103,6 +104,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     savedAt: string;
   } | null>(null);
   const activeTeacherCount = useMemo(() => adminUsers.filter(isTeacherActive).length, [adminUsers]);
+  const alumniCount = useMemo(() => students.filter(isAlumniStudent).length, [students]);
 
   const handleSaveAllChanges = async () => {
     if (isSavingAll) return;
@@ -919,6 +921,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <FileCheck className="w-5 h-5 text-slate-700 dark:text-slate-300 mb-1 group-hover:scale-110 transition-transform" />
               <div className="font-bold text-xs text-slate-900 dark:text-slate-100">STTB & Ijazah</div>
               <div className="text-[10px] text-slate-500">Tanda terima ijazah</div>
+            </button>
+
+            <button
+              onClick={() => setActiveTab('alumni')}
+              className="p-3 rounded-xl border border-indigo-100 dark:border-indigo-900/40 bg-indigo-50/60 dark:bg-indigo-950/20 hover:bg-indigo-100 text-left transition-colors group"
+            >
+              <Award className="w-5 h-5 text-indigo-600 dark:text-indigo-400 mb-1 group-hover:scale-110 transition-transform" />
+              <div className="font-bold text-xs text-slate-900 dark:text-slate-100">Alumni/Tamatan</div>
+              <div className="text-[10px] text-slate-500">{alumniCount} data lulusan</div>
             </button>
           </div>
         </div>
